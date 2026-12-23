@@ -1,0 +1,319 @@
+package com.apexmedia.player.core.model
+
+import kotlinx.serialization.Serializable
+
+enum class MediaType {
+    VIDEO,
+    AUDIO
+}
+
+enum class StorageSource {
+    MEDIA_STORE,
+    SAF_TREE,
+    NETWORK_STREAM,
+    EXTERNAL_INTENT
+}
+
+enum class DecoderMode {
+    AUTO,
+    HARDWARE,
+    SOFTWARE
+}
+
+enum class AspectRatioMode(val label: String) {
+    FIT("Fit"),
+    FILL("Fill"),
+    ZOOM("Zoom"),
+    STRETCH("Stretch"),
+    RATIO_16_9("16:9"),
+    RATIO_4_3("4:3"),
+    RATIO_21_9("21:9")
+}
+
+enum class PlaybackMode {
+    NORMAL,
+    PIP,
+    BACKGROUND_AUDIO,
+    AB_LOOP
+}
+
+enum class OrientationMode(val label: String) {
+    AUTO("Auto"),
+    PORTRAIT("Portrait"),
+    LANDSCAPE("Landscape"),
+    LOCKED_CURRENT("Locked")
+}
+
+enum class RepeatMode {
+    OFF,
+    ONE,
+    ALL
+}
+
+enum class SortOrder(val label: String) {
+    NAME_ASC("Name (A-Z)"),
+    NAME_DESC("Name (Z-A)"),
+    DATE_DESC("Newest First"),
+    DATE_ASC("Oldest First"),
+    SIZE_DESC("Largest First"),
+    DURATION_DESC("Longest First")
+}
+
+enum class AudioFocusState {
+    GAIN,
+    LOSS_TRANSIENT,
+    LOSS_TRANSIENT_CAN_DUCK,
+    LOSS
+}
+
+enum class AudioOutputRoute {
+    SPEAKER,
+    WIRED_HEADSET,
+    BLUETOOTH,
+    USB_AUDIO
+}
+
+enum class ReplayGainMode(val label: String) {
+    OFF("Off"),
+    TRACK("Track"),
+    ALBUM("Album")
+}
+
+enum class SubtitleFontFamily(val label: String) {
+    SANS_SERIF("Sans"),
+    SERIF("Serif"),
+    MONOSPACE("Mono"),
+    SANS_BOLD("Bold")
+}
+
+enum class SubtitleEncoding(val label: String, val charsetName: String?) {
+    AUTO("Auto-Detect", null),
+    UTF_8("UTF-8", "UTF-8"),
+    UTF_16("UTF-16", "UTF-16"),
+    WINDOWS_1252("Windows-1252 (Western)", "windows-1252"),
+    WINDOWS_1256("Windows-1256 (Arabic/Urdu)", "windows-1256"),
+    ISO_8859_1("ISO-8859-1 (Latin-1)", "ISO-8859-1"),
+    SHIFT_JIS("Shift-JIS (Japanese)", "Shift_JIS"),
+    GBK("GBK (Chinese)", "GBK"),
+    KOI8_R("KOI8-R (Cyrillic)", "KOI8-R")
+}
+
+data class MediaItem(
+    val id: String,
+    val uri: String,
+    val title: String,
+    val displayName: String,
+    val mediaType: MediaType,
+    val storageSource: StorageSource,
+    val mimeType: String = "",
+    val folderPath: String = "",
+    val folderName: String = "",
+    val durationMs: Long = 0L,
+    val sizeBytes: Long = 0L,
+    val dateAddedSec: Long = 0L,
+    val dateModifiedSec: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val frameRate: Float = 0f,
+    val bitrate: Int = 0,
+    val artist: String = "Unknown Artist",
+    val album: String = "Unknown Album",
+    val genre: String = "Unknown Genre",
+    val trackNumber: Int = 0,
+    val year: Int = 0,
+    val albumId: Long = 0L,
+    val artworkUri: String? = null,
+    val replayGainTrackDb: Float? = null,
+    val replayGainAlbumDb: Float? = null,
+    val replayGainPeak: Float? = null,
+    val isFavorite: Boolean = false,
+    val isHidden: Boolean = false,
+    val resumePositionMs: Long = 0L,
+    val playCount: Int = 0,
+    val lastPlayedAtMs: Long = 0L,
+    val isCompleted: Boolean = false
+)
+
+data class AudioTrackInfo(
+    val id: String,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val language: String,
+    val codec: String,
+    val channelCount: Int,
+    val sampleRate: Int,
+    val isSelected: Boolean,
+    val delayMs: Long = 0L
+)
+
+data class SubtitleTrackInfo(
+    val id: String,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val language: String,
+    val format: String,
+    val isExternal: Boolean,
+    val externalUri: String? = null,
+    val isSelected: Boolean
+)
+
+data class AbLoopState(
+    val pointAMs: Long? = null,
+    val pointBMs: Long? = null
+) {
+    val isActive: Boolean
+        get() = pointAMs != null && pointBMs != null && pointBMs > pointAMs
+
+    fun shouldLoopAt(positionMs: Long): Boolean {
+        val a = pointAMs ?: return false
+        val b = pointBMs ?: return false
+        return b > a && positionMs >= b
+    }
+
+    fun setPointA(positionMs: Long): AbLoopState {
+        val clampedA = positionMs.coerceAtLeast(0L)
+        val newB = pointBMs?.takeIf { it > clampedA }
+        return AbLoopState(pointAMs = clampedA, pointBMs = newB)
+    }
+
+    fun setPointB(positionMs: Long): AbLoopState {
+        val currentA = pointAMs ?: return AbLoopState(pointAMs = 0L, pointBMs = positionMs.coerceAtLeast(500L))
+        return if (positionMs > currentA + 100L) {
+            copy(pointBMs = positionMs)
+        } else {
+            copy(pointBMs = currentA + 500L)
+        }
+    }
+
+    fun clear(): AbLoopState = AbLoopState()
+}
+
+@Serializable
+data class SubtitleStyle(
+    val fontFamily: SubtitleFontFamily = SubtitleFontFamily.SANS_SERIF,
+    val fontSizeSp: Float = 20f,
+    val verticalPositionPercent: Float = 88f,
+    val textColorArgb: Long = 0xFFFFFFFFL,
+    val outlineColorArgb: Long = 0xFF000000L,
+    val outlineWidthDp: Float = 2f,
+    val backgroundOpacity: Float = 0.45f,
+    val encoding: SubtitleEncoding = SubtitleEncoding.AUTO
+)
+
+@Serializable
+data class EqBand(
+    val index: Int,
+    val centerFreqHz: Int,
+    val gainDb: Float = 0f,
+    val qFactor: Float = 1.41f
+)
+
+enum class EqPreset(val label: String, val gainsDb: List<Float>) {
+    FLAT("Flat", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
+    BASS_BOOST("Bass Boost", listOf(6.5f, 5.5f, 4.0f, 1.5f, 0f, 0f, 0f, 0.5f, 1.0f, 1.0f)),
+    ROCK("Rock", listOf(4.5f, 3.5f, 2.0f, -1.0f, -2.0f, 0.5f, 2.5f, 3.5f, 4.0f, 4.0f)),
+    POP("Pop", listOf(-1.0f, 1.5f, 3.5f, 4.0f, 2.5f, 0f, -1.0f, -0.5f, 1.5f, 2.0f)),
+    JAZZ("Jazz", listOf(2.5f, 1.5f, 0.5f, 1.5f, -1.5f, -1.5f, 0f, 1.5f, 2.5f, 3.0f)),
+    CLASSICAL("Classical", listOf(3.5f, 2.5f, 1.5f, 0f, -1.0f, -1.0f, 0f, 2.0f, 3.0f, 4.0f)),
+    VOCAL("Vocal", listOf(-2.0f, -1.5f, 0f, 2.5f, 4.5f, 4.5f, 2.5f, 0.5f, -1.0f, -1.5f)),
+    ELECTRONIC("Electronic", listOf(5.0f, 4.0f, 1.5f, 0f, -2.0f, 1.5f, 1.0f, 2.5f, 4.0f, 4.5f)),
+    TREBLE_BOOST("Treble", listOf(0f, 0f, 0f, 0f, 0.5f, 1.5f, 3.0f, 4.5f, 5.5f, 6.0f)),
+    CUSTOM("Custom", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f));
+
+    companion object {
+        val STANDARD_FREQUENCIES_HZ: List<Int> = listOf(
+            31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
+        )
+
+        fun defaultBands(preset: EqPreset = FLAT): List<EqBand> =
+            STANDARD_FREQUENCIES_HZ.mapIndexed { idx, freq ->
+                EqBand(
+                    index = idx,
+                    centerFreqHz = freq,
+                    gainDb = preset.gainsDb.getOrElse(idx) { 0f }
+                )
+            }
+    }
+}
+
+@Serializable
+data class DspConfig(
+    val enabled: Boolean = false,
+    val preset: EqPreset = EqPreset.FLAT,
+    val bands: List<EqBand> = EqPreset.defaultBands(EqPreset.FLAT),
+    val preampDb: Float = 0f,
+    val bassBoostStrength: Int = 0,
+    val virtualizerStrength: Int = 0,
+    val stereoBalance: Float = 0f,
+    val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
+    val crossfadeSeconds: Int = 0
+) {
+    fun withPreset(newPreset: EqPreset): DspConfig = copy(
+        enabled = newPreset != EqPreset.FLAT || bassBoostStrength > 0 || virtualizerStrength > 0 || stereoBalance != 0f,
+        preset = newPreset,
+        bands = EqPreset.defaultBands(newPreset)
+    )
+
+    fun withBandGain(bandIndex: Int, gainDb: Float): DspConfig {
+        val clamped = gainDb.coerceIn(-12f, 12f)
+        val updated = bands.map { band ->
+            if (band.index == bandIndex) band.copy(gainDb = clamped) else band
+        }
+        return copy(enabled = true, preset = EqPreset.CUSTOM, bands = updated)
+    }
+}
+
+data class SleepTimerState(
+    val isActive: Boolean = false,
+    val remainingMs: Long = 0L,
+    val stopAtEndOfTrack: Boolean = false
+)
+
+data class TrackPreferences(
+    val mediaId: String,
+    val resumePositionMs: Long = 0L,
+    val audioTrackId: String? = null,
+    val audioDelayByTrackMs: Map<String, Long> = emptyMap(),
+    val subtitleTrackId: String? = null,
+    val externalSubtitleUri: String? = null,
+    val subtitleDelayMs: Long = 0L,
+    val subtitleEncoding: SubtitleEncoding = SubtitleEncoding.AUTO,
+    val playbackSpeed: Float = 1.0f,
+    val pitchCorrection: Boolean = true,
+    val decoderMode: DecoderMode = DecoderMode.AUTO,
+    val aspectRatioMode: AspectRatioMode = AspectRatioMode.FIT
+)
+
+data class Playlist(
+    val id: Long,
+    val name: String,
+    val createdAtMs: Long,
+    val trackCount: Int = 0
+)
+
+data class FolderNode(
+    val path: String,
+    val name: String,
+    val treeUri: String? = null,
+    val storageSource: StorageSource,
+    val videoCount: Int = 0,
+    val audioCount: Int = 0,
+    val subFolderCount: Int = 0,
+    val isHidden: Boolean = false,
+    val totalSizeBytes: Long = 0L
+)
+
+data class AppSettings(
+    val offlineOnlyMode: Boolean = false,
+    val defaultDecoderMode: DecoderMode = DecoderMode.AUTO,
+    val doubleTapSeekSeconds: Int = 10,
+    val resumeOnConnect: Boolean = false, // Strict default: OFF unless explicitly enabled
+    val showHiddenFiles: Boolean = false,
+    val autoResumeVideos: Boolean = true,
+    val gaplessPlayback: Boolean = true,
+    val keepScreenOnVideo: Boolean = true,
+    val subtitleStyle: SubtitleStyle = SubtitleStyle(),
+    val dspConfig: DspConfig = DspConfig()
+)
