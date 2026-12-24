@@ -1,6 +1,7 @@
 package com.apexmedia.player.feature.audio
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -40,13 +42,17 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,7 +75,16 @@ import com.apexmedia.player.core.common.FormatUtils
 import com.apexmedia.player.core.model.DspConfig
 import com.apexmedia.player.core.model.EqPreset
 import com.apexmedia.player.core.model.RepeatMode
+import com.apexmedia.player.core.model.VisualizerStyle
+import com.apexmedia.player.engine.dsp.ApexDspAudioProcessor
 import com.apexmedia.player.engine.playback.PlaybackSnapshot
+import com.apexmedia.player.ui.components.AdaptivePaletteExtractor
+import com.apexmedia.player.ui.components.AudioSpectrumVisualizer
+import com.apexmedia.player.ui.components.GlassBadge
+import com.apexmedia.player.ui.theme.ObsidianBg
+import com.apexmedia.player.ui.theme.RoseDanger
+import com.apexmedia.player.ui.theme.SkyAccent
+import com.apexmedia.player.ui.theme.VioletAccent
 
 @Composable
 fun AudioPlayerScreen(
@@ -90,17 +105,36 @@ fun AudioPlayerScreen(
     onCancelSleepTimer: () -> Unit,
     onCycleSpeed: () -> Unit,
     onOpenQueue: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    spectrumBands: FloatArray = FloatArray(ApexDspAudioProcessor.SPECTRUM_BAND_COUNT)
 ) {
     var showLyrics by remember { mutableStateOf(false) }
     var showDspSheet by remember { mutableStateOf(false) }
     var showSleepSheet by remember { mutableStateOf(false) }
+    var visualizerStyle by remember { mutableStateOf(VisualizerStyle.BARS) }
     val item = snapshot.currentItem
 
+    // Pure-Kotlin adaptive dominant color extraction from album artwork
+    val ambientAccent = remember(artworkBitmap) {
+        AdaptivePaletteExtractor.extractAccentColor(artworkBitmap, fallback = SkyAccent)
+    }
+
+    val backdropGradient = Brush.verticalGradient(
+        colors = listOf(
+            ambientAccent.copy(alpha = 0.30f),
+            Color(0xFF0C1220),
+            ObsidianBg
+        )
+    )
+
     Scaffold(
-        modifier = modifier.testTag("audio_player_screen"),
+        modifier = modifier
+            .background(backdropGradient)
+            .testTag("audio_player_screen"),
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = {
                     Column {
                         Text(
@@ -109,16 +143,18 @@ fun AudioPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val codecMeta = buildString {
-                            if (snapshot.dspConfig.enabled) append("DSP ${snapshot.dspConfig.preset.label}")
-                            else append("Bit-Direct")
+                        val hiResMeta = buildString {
+                            val ext = item?.displayName?.substringAfterLast('.', "")?.uppercase().orEmpty()
+                            if (ext.isNotBlank()) append("$ext • ")
+                            append("${snapshot.audioSampleRateHz / 1000}kHz")
+                            if (snapshot.dspConfig.enabled) append(" • EQ ${snapshot.dspConfig.preset.label}")
+                            else append(" • Bit-Direct")
                             if (snapshot.dspConfig.crossfadeSeconds > 0) append(" • XF ${snapshot.dspConfig.crossfadeSeconds}s")
-                            if (snapshot.sleepTimer.isActive) append(" • Sleep Active")
                         }
                         Text(
-                            text = codecMeta,
+                            text = hiResMeta,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = ambientAccent
                         )
                     }
                 },
@@ -135,7 +171,7 @@ fun AudioPlayerScreen(
                         Icon(
                             Icons.Default.Lyrics,
                             contentDescription = "Lyrics",
-                            tint = if (showLyrics) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            tint = if (showLyrics) ambientAccent else MaterialTheme.colorScheme.onSurface
                         )
                     }
                     IconButton(
@@ -145,7 +181,7 @@ fun AudioPlayerScreen(
                         Icon(
                             Icons.Default.Equalizer,
                             contentDescription = "Equalizer & DSP",
-                            tint = if (snapshot.dspConfig.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            tint = if (snapshot.dspConfig.enabled) ambientAccent else MaterialTheme.colorScheme.onSurface
                         )
                     }
                     IconButton(onClick = onOpenQueue) {
@@ -159,11 +195,11 @@ fun AudioPlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+                .padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Artwork or Synced LRC / Plain Lyrics View
+            // Artwork with Glowing Ambient Frame OR Synced LRC / Plain Lyrics View
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -173,48 +209,87 @@ fun AudioPlayerScreen(
                 if (showLyrics) {
                     LyricsPanel(
                         snapshot = snapshot,
+                        accentColor = ambientAccent,
                         onSeekTo = onSeekTo,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth(0.82f)
-                            .aspectRatio(1f),
-                        shape = RoundedCornerShape(24.dp),
-                        tonalElevation = 6.dp
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (artworkBitmap != null) {
-                            Image(
-                                bitmap = artworkBitmap.asImageBitmap(),
-                                contentDescription = item?.title ?: "Album Art",
-                                contentScale = ContentScale.Crop,
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth(0.76f)
+                                .aspectRatio(1f),
+                            shape = RoundedCornerShape(28.dp),
+                            border = BorderStroke(1.5.dp, ambientAccent.copy(alpha = 0.45f)),
+                            shadowElevation = 18.dp,
+                            tonalElevation = 8.dp
+                        ) {
+                            if (artworkBitmap != null) {
+                                Image(
+                                    bitmap = artworkBitmap.asImageBitmap(),
+                                    contentDescription = item?.title ?: "Album Art",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(Color(0xFF141B34), Color(0xFF23194B), Color(0xFF0E2942))
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.MusicNote,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(92.dp),
+                                        tint = ambientAccent
+                                    )
+                                }
+                            }
+                        }
+
+                        // Real-Time 24-Band PCM Spectrum Visualizer (Tap to cycle Bars / Mirror Wave / Pulse Ring!)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(62.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.04f))
+                                .clickable {
+                                    val all = VisualizerStyle.entries
+                                    visualizerStyle = all[(all.indexOf(visualizerStyle) + 1) % all.size]
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("audio_spectrum_visualizer")
+                        ) {
+                            AudioSpectrumVisualizer(
+                                bands = spectrumBands,
+                                isPlaying = snapshot.isPlaying,
+                                style = visualizerStyle,
+                                accentColor = ambientAccent,
+                                secondaryColor = VioletAccent,
                                 modifier = Modifier.fillMaxSize()
                             )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(Color(0xFF0F172A), Color(0xFF1E3A5F))
-                                        )
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.MusicNote,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(96.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
+                            Text(
+                                text = visualizerStyle.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.55f),
+                                modifier = Modifier.align(Alignment.TopEnd)
+                            )
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
 
             // Track title, artist, favorite
             Row(
@@ -242,20 +317,23 @@ fun AudioPlayerScreen(
                         Icon(
                             imageVector = if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             contentDescription = "Favorite",
-                            tint = if (item.isFavorite) Color(0xFFF43F5E) else MaterialTheme.colorScheme.onSurface
+                            tint = if (item.isFavorite) RoseDanger else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-
-            // Scrubber
+            // Adaptive-tinted Scrubber
             val maxDur = snapshot.durationMs.coerceAtLeast(1L)
             Slider(
                 value = snapshot.positionMs.coerceIn(0L, maxDur).toFloat(),
                 onValueChange = { onSeekTo(it.toLong()) },
                 valueRange = 0f..maxDur.toFloat(),
+                colors = SliderDefaults.colors(
+                    thumbColor = ambientAccent,
+                    activeTrackColor = ambientAccent,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
             Row(
@@ -266,11 +344,11 @@ fun AudioPlayerScreen(
                 Text(FormatUtils.formatDuration(snapshot.durationMs), style = MaterialTheme.typography.labelMedium)
             }
 
-            Spacer(Modifier.height(8.dp))
-
-            // Transport controls
+            // Transport Controls
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -278,74 +356,67 @@ fun AudioPlayerScreen(
                     Icon(
                         Icons.Default.Shuffle,
                         contentDescription = "Shuffle",
-                        tint = if (snapshot.isShuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (snapshot.isShuffleEnabled) ambientAccent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = onSkipPrevious) {
-                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(34.dp))
+                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(36.dp))
                 }
                 FilledIconButton(
                     onClick = onTogglePlayPause,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = ambientAccent,
+                        contentColor = Color(0xFF041421)
+                    ),
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(68.dp)
                         .clip(CircleShape)
                         .testTag("audio_play_pause_button")
                 ) {
                     Icon(
                         imageVector = if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(38.dp)
                     )
                 }
                 IconButton(onClick = onSkipNext) {
-                    Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(34.dp))
+                    Icon(Icons.Default.SkipNext, contentDescription = "Next", modifier = Modifier.size(36.dp))
                 }
                 IconButton(onClick = onCycleRepeat) {
                     val icon = if (snapshot.repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat
                     Icon(
                         icon,
                         contentDescription = "Repeat",
-                        tint = if (snapshot.repeatMode != RepeatMode.OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (snapshot.repeatMode != RepeatMode.OFF) ambientAccent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Secondary audio utility row: Speed, Sleep Timer, EQ Preset Pill
+            // Glass Utility Pills: Speed, EQ Preset, Visualizer Style, Sleep Timer
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
+                    .padding(top = 4.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onCycleSpeed) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Speed, contentDescription = "Speed", modifier = Modifier.size(18.dp))
-                        Text(
-                            text = FormatUtils.formatSpeed(snapshot.playbackSpeed),
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(start = 4.dp)
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.clickable { showDspSheet = true }
-                ) {
-                    Text(
-                        text = if (snapshot.dspConfig.enabled) "EQ: ${snapshot.dspConfig.preset.label}" else "EQ: Off",
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-                IconButton(onClick = { showSleepSheet = true }) {
-                    Icon(
-                        Icons.Default.Bedtime,
-                        contentDescription = "Sleep Timer",
-                        tint = if (snapshot.sleepTimer.isActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                GlassBadge(
+                    text = FormatUtils.formatSpeed(snapshot.playbackSpeed),
+                    icon = Icons.Default.Speed,
+                    onClick = onCycleSpeed
+                )
+                GlassBadge(
+                    text = if (snapshot.dspConfig.enabled) "EQ: ${snapshot.dspConfig.preset.label}" else "10-Band EQ",
+                    icon = Icons.Default.GraphicEq,
+                    tint = if (snapshot.dspConfig.enabled) ambientAccent else Color.White,
+                    onClick = { showDspSheet = true }
+                )
+                GlassBadge(
+                    text = if (snapshot.sleepTimer.isActive) "Sleep On" else "Sleep",
+                    icon = Icons.Default.Bedtime,
+                    tint = if (snapshot.sleepTimer.isActive) MaterialTheme.colorScheme.tertiary else Color.White,
+                    onClick = { showSleepSheet = true }
+                )
             }
         }
     }
@@ -353,7 +424,7 @@ fun AudioPlayerScreen(
     if (showDspSheet) {
         ModalBottomSheet(
             onDismissRequest = { showDspSheet = false },
-            sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             DspEqualizerContent(
                 dspConfig = snapshot.dspConfig,
@@ -367,7 +438,7 @@ fun AudioPlayerScreen(
     if (showSleepSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSleepSheet = false },
-            sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             SleepTimerContent(
                 sleepTimer = snapshot.sleepTimer,
@@ -387,6 +458,7 @@ fun AudioPlayerScreen(
 @Composable
 private fun LyricsPanel(
     snapshot: PlaybackSnapshot,
+    accentColor: Color,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -396,7 +468,7 @@ private fun LyricsPanel(
     if (lyrics == null || (lyrics.lines.isEmpty() && lyrics.plainText.isBlank())) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             Text(
-                text = "No embedded or sidecar .lrc/.txt lyrics found for this track.\nPlace a matching .lrc file alongside the audio file for synced lyrics.",
+                text = "No embedded or sidecar .lrc/.txt lyrics found for this track.\nPlace a matching .lrc file alongside the audio file for synced karaoke lyrics.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -425,7 +497,7 @@ private fun LyricsPanel(
                     text = line.text.ifBlank { "♪" },
                     style = if (isActive) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isActive) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()

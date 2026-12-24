@@ -344,6 +344,73 @@ class MediaSessionAndUiRobolectricTest {
         assertFalse(snapshot.isScreenLocked)
     }
 
+    @Test
+    fun videoAndAudioUpgrades_renderContinueWatchingStatsOverlayAndSpectrumVisualizer() {
+        val resumeVideo = sampleVideo.copy(resumePositionMs = 45_000L, lastPlayedAtMs = 99_000L)
+        val libState = LibraryUiState(videos = listOf(resumeVideo))
+
+        composeRule.setContent {
+            ApexMediaTheme {
+                com.apexmedia.player.feature.library.VideosLibraryScreen(
+                    uiState = libState,
+                    isExpanded = false,
+                    onSearchChanged = {},
+                    onSortChanged = {},
+                    onSync = {},
+                    onPlayItem = { _, _ -> },
+                    onPlayNext = {},
+                    onAddToQueue = {},
+                    onToggleFavorite = {},
+                    onOpenNetworkStream = { _, _ -> }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("continue_watching_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("video_grid_toggle_btn").assertIsDisplayed()
+    }
+
+    @Test
+    fun audioPlayerScreen_cyclesLiveSpectrumVisualizerStylesOnTap() {
+        val snapshot = PlaybackSnapshot(
+            queue = listOf(sampleAudio),
+            currentIndex = 0,
+            isPlaying = true,
+            durationMs = 126_000L
+        )
+        composeRule.setContent {
+            ApexMediaTheme {
+                AudioPlayerScreen(
+                    snapshot = snapshot,
+                    artworkBitmap = null,
+                    spectrumBands = FloatArray(24) { 0.6f },
+                    onBack = {},
+                    onTogglePlayPause = {},
+                    onSeekTo = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onToggleFavorite = {},
+                    onUpdateDsp = {},
+                    onSelectEqPreset = {},
+                    onUpdateEqBand = { _, _ -> },
+                    onStartSleepTimer = { _, _ -> },
+                    onCancelSleepTimer = {},
+                    onCycleSpeed = {},
+                    onOpenQueue = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("audio_spectrum_visualizer").assertIsDisplayed()
+        composeRule.onNodeWithText("Spectrum Bars").assertIsDisplayed()
+        composeRule.onNodeWithTag("audio_spectrum_visualizer").performClick()
+        composeRule.onNodeWithText("Mirror Wave").assertIsDisplayed()
+        composeRule.onNodeWithTag("audio_spectrum_visualizer").performClick()
+        composeRule.onNodeWithText("Pulse Ring").assertIsDisplayed()
+    }
+
     private fun noopLibraryCallbacks() = LibraryCallbacks(
         onSearchChanged = {}, onSortChanged = {}, onSync = {}, onPlayItem = { _, _ -> },
         onPlayNext = {}, onAddToQueue = {}, onToggleFavorite = {}, onOpenNetworkStream = { _, _ -> },

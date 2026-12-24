@@ -1,5 +1,6 @@
 package com.apexmedia.player.feature.library
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,28 +19,34 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -48,6 +56,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,14 +69,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.apexmedia.player.core.common.FormatUtils
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
 import com.apexmedia.player.core.model.Playlist
+import com.apexmedia.player.core.model.SavedStream
 import com.apexmedia.player.core.model.SortOrder
+import com.apexmedia.player.engine.playback.MediaMetadataExtractor
+import com.apexmedia.player.ui.components.AsyncMediaThumbnail
+import com.apexmedia.player.ui.components.GlassBadge
+import com.apexmedia.player.ui.theme.EmeraldSuccess
+import com.apexmedia.player.ui.theme.GlassBorder
+import com.apexmedia.player.ui.theme.SkyAccent
+import com.apexmedia.player.ui.theme.VioletAccent
 
 @Composable
 fun VideosLibraryScreen(
@@ -81,15 +101,30 @@ fun VideosLibraryScreen(
     onAddToQueue: (MediaItem) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onOpenNetworkStream: (String, String?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    metadataExtractor: MediaMetadataExtractor? = null,
+    onToggleGridMode: () -> Unit = {},
+    onSaveStream: (String, String) -> Unit = { _, _ -> },
+    onDeleteSavedStream: (Long) -> Unit = {}
 ) {
     var showSortMenu by remember { mutableStateOf(false) }
     var showStreamDialog by remember { mutableStateOf(false) }
-    val displayed = if (uiState.searchQuery.isNotBlank()) {
+    var selectedFolderChip by remember { mutableStateOf<String?>(null) }
+
+    val baseDisplayed = if (uiState.searchQuery.isNotBlank()) {
         uiState.searchResults.filter { it.mediaType == MediaType.VIDEO }
     } else {
         uiState.videos
     }
+    val displayed = if (selectedFolderChip != null) {
+        baseDisplayed.filter { it.folderName == selectedFolderChip }
+    } else {
+        baseDisplayed
+    }
+    val videoFolders = remember(uiState.videos) {
+        uiState.videos.map { it.folderName }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+    val continueItems = uiState.continueWatching
 
     Column(
         modifier = modifier
@@ -97,7 +132,7 @@ fun VideosLibraryScreen(
             .padding(horizontal = 16.dp)
             .testTag("videos_screen")
     ) {
-        // Header + Search + Stream + Sort + Sync
+        // Branded Cinema Header + Grid/List + Stream + Sort + Sync
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -105,13 +140,29 @@ fun VideosLibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Videos", style = MaterialTheme.typography.headlineMedium)
+            Column {
+                Text("ApexMedia", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    text = "${uiState.videos.size} Videos • ${uiState.songs.size} Audio • Offline-First",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SkyAccent
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onToggleGridMode,
+                    modifier = Modifier.testTag("video_grid_toggle_btn")
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isVideoGridMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                        contentDescription = "Toggle Grid / List"
+                    )
+                }
                 IconButton(
                     onClick = { showStreamDialog = true },
                     modifier = Modifier.testTag("open_stream_dialog_btn")
                 ) {
-                    Icon(Icons.Default.Link, contentDescription = "Open Network Stream")
+                    Icon(Icons.Default.Link, contentDescription = "Open or Saved Streams")
                 }
                 Box {
                     IconButton(onClick = { showSortMenu = true }) {
@@ -138,14 +189,37 @@ fun VideosLibraryScreen(
         OutlinedTextField(
             value = uiState.searchQuery,
             onValueChange = onSearchChanged,
-            placeholder = { Text("Instant search videos, folders, codecs...") },
+            placeholder = { Text("Instant search videos, folders, formats...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            shape = RoundedCornerShape(16.dp),
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp)
+                .padding(bottom = 8.dp)
                 .testTag("videos_search_field")
         )
+
+        if (videoFolders.size > 1 && uiState.searchQuery.isBlank()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 8.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedFolderChip == null,
+                        onClick = { selectedFolderChip = null },
+                        label = { Text("All Folders") }
+                    )
+                }
+                items(videoFolders) { folder ->
+                    FilterChip(
+                        selected = selectedFolderChip == folder,
+                        onClick = { selectedFolderChip = if (selectedFolderChip == folder) null else folder },
+                        label = { Text(folder) }
+                    )
+                }
+            }
+        }
 
         if (uiState.isSyncing) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
@@ -154,24 +228,65 @@ fun VideosLibraryScreen(
         if (displayed.isEmpty()) {
             EmptyStateCard(
                 title = "No local videos indexed yet",
-                subtitle = "Grant media permission, add an external folder via SAF in Folders tab, or open an HLS/DASH/RTSP stream URL."
+                subtitle = "Grant media permission, mount an SD/USB folder via SAF in Folders, or tap the Stream icon to play HLS/DASH/RTSP feeds."
             )
         } else {
-            val columns = if (isExpanded) GridCells.Adaptive(260.dp) else GridCells.Fixed(1)
+            val gridColumns = when {
+                !uiState.isVideoGridMode -> GridCells.Fixed(1)
+                isExpanded -> GridCells.Adaptive(230.dp)
+                else -> GridCells.Fixed(2)
+            }
+
             LazyVerticalGrid(
-                columns = columns,
-                contentPadding = PaddingValues(bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                columns = gridColumns,
+                contentPadding = PaddingValues(bottom = 104.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // MX / Netflix-style Continue Watching Hero Carousel
+                if (continueItems.isNotEmpty() && uiState.searchQuery.isBlank() && selectedFolderChip == null) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Continue Watching",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.testTag("continue_watching_section")
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(continueItems, key = { "cw_${it.id}" }) { cw ->
+                                    ContinueWatchingCard(
+                                        item = cw,
+                                        metadataExtractor = metadataExtractor,
+                                        onClick = { onPlayItem(cw, displayed) }
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text("All Videos", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
                 items(displayed, key = { it.id }) { video ->
-                    VideoItemCard(
-                        item = video,
-                        onClick = { onPlayItem(video, displayed) },
-                        onPlayNext = { onPlayNext(video) },
-                        onAddToQueue = { onAddToQueue(video) },
-                        onToggleFavorite = { onToggleFavorite(video.id) }
-                    )
+                    if (uiState.isVideoGridMode) {
+                        VideoPosterGridCard(
+                            item = video,
+                            metadataExtractor = metadataExtractor,
+                            onClick = { onPlayItem(video, displayed) },
+                            onPlayNext = { onPlayNext(video) },
+                            onAddToQueue = { onAddToQueue(video) },
+                            onToggleFavorite = { onToggleFavorite(video.id) }
+                        )
+                    } else {
+                        VideoDetailListCard(
+                            item = video,
+                            metadataExtractor = metadataExtractor,
+                            onClick = { onPlayItem(video, displayed) },
+                            onPlayNext = { onPlayNext(video) },
+                            onAddToQueue = { onAddToQueue(video) },
+                            onToggleFavorite = { onToggleFavorite(video.id) }
+                        )
+                    }
                 }
             }
         }
@@ -180,90 +295,190 @@ fun VideosLibraryScreen(
     if (showStreamDialog) {
         NetworkStreamDialog(
             offlineOnly = uiState.settings.offlineOnlyMode,
+            savedStreams = uiState.savedStreams,
             onDismiss = { showStreamDialog = false },
             onPlayStream = { url, title ->
                 showStreamDialog = false
                 onOpenNetworkStream(url, title)
-            }
+            },
+            onSaveStream = onSaveStream,
+            onDeleteSavedStream = onDeleteSavedStream
         )
     }
 }
 
 @Composable
-private fun VideoItemCard(
+private fun ContinueWatchingCard(
     item: MediaItem,
+    metadataExtractor: MediaMetadataExtractor?,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .width(235.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.8.dp, GlassBorder),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+            ) {
+                AsyncMediaThumbnail(
+                    item = item,
+                    metadataExtractor = metadataExtractor,
+                    cornerRadius = 0.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(0.75f))))
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = SkyAccent.copy(alpha = 0.9f),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Resume", tint = Color(0xFF031926))
+                    }
+                }
+                GlassBadge(
+                    text = "Resume ${FormatUtils.formatDuration(item.resumePositionMs)}",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                )
+                if (item.durationMs > 0L) {
+                    LinearProgressIndicator(
+                        progress = { (item.resumePositionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f) },
+                        color = SkyAccent,
+                        trackColor = Color.White.copy(alpha = 0.25f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.BottomCenter)
+                    )
+                }
+            }
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoPosterGridCard(
+    item: MediaItem,
+    metadataExtractor: MediaMetadataExtractor?,
     onClick: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val ext = item.displayName.substringAfterLast('.', "").uppercase()
+    val res = FormatUtils.formatResolution(item.width, item.height)
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .testTag("video_card_${item.id}"),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.8.dp, GlassBorder),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 10f)
+            ) {
+                AsyncMediaThumbnail(
+                    item = item,
+                    metadataExtractor = metadataExtractor,
+                    cornerRadius = 0.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
                 Box(
                     modifier = Modifier
-                        .size(width = 96.dp, height = 58.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(listOf(Color.Black.copy(0.35f), Color.Transparent, Color.Black.copy(0.75f))))
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Default.Movie, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    val res = FormatUtils.formatResolution(item.width, item.height)
                     if (res.isNotEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(4.dp)
-                        ) {
-                            Text(res, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
-                        }
+                        GlassBadge(text = res, tint = SkyAccent)
                     }
-                    if (item.durationMs > 0L) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.background.copy(alpha = 0.85f),
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(4.dp)
-                        ) {
-                            Text(
-                                FormatUtils.formatDuration(item.durationMs),
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
-                        }
+                    if (ext.isNotBlank()) {
+                        GlassBadge(text = ext, tint = Color.White.copy(alpha = 0.9f))
                     }
                 }
-                Spacer(Modifier.width(12.dp))
+                if (item.playCount == 0) {
+                    GlassBadge(
+                        text = "NEW",
+                        tint = EmeraldSuccess,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                    )
+                }
+                if (item.durationMs > 0L) {
+                    GlassBadge(
+                        text = FormatUtils.formatDuration(item.durationMs),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                    )
+                }
+                if (item.resumePositionMs > 3000L && item.durationMs > 0L) {
+                    LinearProgressIndicator(
+                        progress = { (item.resumePositionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f) },
+                        color = SkyAccent,
+                        trackColor = Color.White.copy(alpha = 0.22f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.BottomCenter)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         "${item.folderName} • ${FormatUtils.formatFileSize(item.sizeBytes)}",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (item.resumePositionMs > 3000L && item.durationMs > 0L) {
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { (item.resumePositionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(3.dp)
-                        )
-                    }
                 }
                 Box {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "More")
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "More", modifier = Modifier.size(18.dp))
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                         DropdownMenuItem(text = { Text("Play Next") }, onClick = { menuExpanded = false; onPlayNext() })
@@ -273,6 +488,85 @@ private fun VideoItemCard(
                             onClick = { menuExpanded = false; onToggleFavorite() }
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoDetailListCard(
+    item: MediaItem,
+    metadataExtractor: MediaMetadataExtractor?,
+    onClick: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onToggleFavorite: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val res = FormatUtils.formatResolution(item.width, item.height)
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("video_card_${item.id}"),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(0.8.dp, GlassBorder),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.size(width = 116.dp, height = 68.dp)) {
+                AsyncMediaThumbnail(
+                    item = item,
+                    metadataExtractor = metadataExtractor,
+                    cornerRadius = 10.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (res.isNotEmpty()) {
+                    GlassBadge(
+                        text = res,
+                        tint = SkyAccent,
+                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
+                    )
+                }
+                if (item.durationMs > 0L) {
+                    GlassBadge(
+                        text = FormatUtils.formatDuration(item.durationMs),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${item.folderName} • ${FormatUtils.formatFileSize(item.sizeBytes)} • ${item.displayName.substringAfterLast('.', "").uppercase()}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (item.resumePositionMs > 3000L && item.durationMs > 0L) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { (item.resumePositionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f) },
+                        color = SkyAccent,
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "More")
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Play Next") }, onClick = { menuExpanded = false; onPlayNext() })
+                    DropdownMenuItem(text = { Text("Add to Queue") }, onClick = { menuExpanded = false; onAddToQueue() })
+                    DropdownMenuItem(
+                        text = { Text(if (item.isFavorite) "Remove Favorite" else "Add Favorite") },
+                        onClick = { menuExpanded = false; onToggleFavorite() }
+                    )
                 }
             }
         }
@@ -292,7 +586,8 @@ fun MusicLibraryScreen(
     onDeletePlaylist: (Long) -> Unit,
     onAddTrackToPlaylist: (Long, String) -> Unit,
     onPlayPlaylist: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    metadataExtractor: MediaMetadataExtractor? = null
 ) {
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var playlistTargetTrack by remember { mutableStateOf<MediaItem?>(null) }
@@ -310,10 +605,30 @@ fun MusicLibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Music", style = MaterialTheme.typography.headlineMedium)
-            if (uiState.musicTab == MusicTab.PLAYLISTS) {
-                IconButton(onClick = { showCreatePlaylist = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "Create Playlist")
+            Column {
+                Text("Music Studio", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    text = "${uiState.songs.size} Tracks • Hi-Res & Gapless DSP",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = VioletAccent
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (uiState.songs.isNotEmpty() && uiState.musicTab == MusicTab.SONGS) {
+                    GlassBadge(
+                        text = "Shuffle All",
+                        icon = Icons.Default.Shuffle,
+                        tint = SkyAccent,
+                        onClick = {
+                            val shuffled = uiState.songs.shuffled()
+                            shuffled.firstOrNull()?.let { onPlayItem(it, shuffled) }
+                        }
+                    )
+                }
+                if (uiState.musicTab == MusicTab.PLAYLISTS) {
+                    IconButton(onClick = { showCreatePlaylist = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "Create Playlist")
+                    }
                 }
             }
         }
@@ -323,6 +638,7 @@ fun MusicLibraryScreen(
             onValueChange = onSearchChanged,
             placeholder = { Text("Search songs, albums, artists, genres...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            shape = RoundedCornerShape(16.dp),
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -348,6 +664,7 @@ fun MusicLibraryScreen(
             val matches = uiState.searchResults.filter { it.mediaType == MediaType.AUDIO }
             AudioTrackList(
                 tracks = matches,
+                metadataExtractor = metadataExtractor,
                 onPlay = { onPlayItem(it, matches) },
                 onPlayNext = onPlayNext,
                 onAddToQueue = onAddToQueue,
@@ -358,6 +675,7 @@ fun MusicLibraryScreen(
             when (uiState.musicTab) {
                 MusicTab.SONGS -> AudioTrackList(
                     tracks = uiState.songs,
+                    metadataExtractor = metadataExtractor,
                     onPlay = { onPlayItem(it, uiState.songs) },
                     onPlayNext = onPlayNext,
                     onAddToQueue = onAddToQueue,
@@ -366,11 +684,14 @@ fun MusicLibraryScreen(
                 )
 
                 MusicTab.ALBUMS -> LazyColumn(
-                    contentPadding = PaddingValues(bottom = 96.dp),
+                    contentPadding = PaddingValues(bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(uiState.albums, key = { it.album }) { album ->
+                        val sampleTrack = uiState.songs.firstOrNull { it.album == album.album }
                         Card(
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(0.8.dp, GlassBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -378,8 +699,17 @@ fun MusicLibraryScreen(
                                     tracks.firstOrNull()?.let { onPlayItem(it, tracks) }
                                 }
                         ) {
-                            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Album, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (sampleTrack != null) {
+                                    AsyncMediaThumbnail(
+                                        item = sampleTrack,
+                                        metadataExtractor = metadataExtractor,
+                                        cornerRadius = 10.dp,
+                                        modifier = Modifier.size(52.dp)
+                                    )
+                                } else {
+                                    Icon(Icons.Default.Album, contentDescription = null, tint = SkyAccent, modifier = Modifier.size(44.dp))
+                                }
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(album.album, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -395,11 +725,13 @@ fun MusicLibraryScreen(
                 }
 
                 MusicTab.ARTISTS -> LazyColumn(
-                    contentPadding = PaddingValues(bottom = 96.dp),
+                    contentPadding = PaddingValues(bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(uiState.artists, key = { it.artist }) { artist ->
                         Card(
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(0.8.dp, GlassBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -408,7 +740,11 @@ fun MusicLibraryScreen(
                                 }
                         ) {
                             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                Surface(shape = CircleShape, color = VioletAccent.copy(alpha = 0.18f), modifier = Modifier.size(44.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.Person, contentDescription = null, tint = VioletAccent)
+                                    }
+                                }
                                 Spacer(Modifier.width(12.dp))
                                 Column {
                                     Text(artist.artist, style = MaterialTheme.typography.titleMedium)
@@ -424,11 +760,13 @@ fun MusicLibraryScreen(
                 }
 
                 MusicTab.GENRES -> LazyColumn(
-                    contentPadding = PaddingValues(bottom = 96.dp),
+                    contentPadding = PaddingValues(bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(uiState.genres, key = { it.genre }) { genre ->
                         Card(
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(0.8.dp, GlassBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -456,6 +794,7 @@ fun MusicLibraryScreen(
 
                 MusicTab.FAVORITES -> AudioTrackList(
                     tracks = uiState.favorites,
+                    metadataExtractor = metadataExtractor,
                     onPlay = { onPlayItem(it, uiState.favorites) },
                     onPlayNext = onPlayNext,
                     onAddToQueue = onAddToQueue,
@@ -465,6 +804,7 @@ fun MusicLibraryScreen(
 
                 MusicTab.RECENT -> AudioTrackList(
                     tracks = uiState.recentlyPlayed,
+                    metadataExtractor = metadataExtractor,
                     onPlay = { onPlayItem(it, uiState.recentlyPlayed) },
                     onPlayNext = onPlayNext,
                     onAddToQueue = onAddToQueue,
@@ -474,6 +814,7 @@ fun MusicLibraryScreen(
 
                 MusicTab.MOST_PLAYED -> AudioTrackList(
                     tracks = uiState.mostPlayed,
+                    metadataExtractor = metadataExtractor,
                     onPlay = { onPlayItem(it, uiState.mostPlayed) },
                     onPlayNext = onPlayNext,
                     onAddToQueue = onAddToQueue,
@@ -542,6 +883,7 @@ fun MusicLibraryScreen(
 @Composable
 private fun AudioTrackList(
     tracks: List<MediaItem>,
+    metadataExtractor: MediaMetadataExtractor?,
     onPlay: (MediaItem) -> Unit,
     onPlayNext: (MediaItem) -> Unit,
     onAddToQueue: (MediaItem) -> Unit,
@@ -551,39 +893,58 @@ private fun AudioTrackList(
     if (tracks.isEmpty()) {
         EmptyStateCard(
             title = "No audio tracks found",
-            subtitle = "Supports FLAC, ALAC, WAV, OGG, Opus, AAC, and MP3 with gapless playback and ReplayGain."
+            subtitle = "Supports lossless FLAC, ALAC, WAV, plus Opus, OGG, AAC, and MP3 with 10-band biquad EQ and live spectrum visualizer."
         )
         return
     }
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 96.dp),
+        contentPadding = PaddingValues(bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(tracks, key = { it.id }) { track ->
             var menu by remember { mutableStateOf(false) }
+            val ext = track.displayName.substringAfterLast('.', "").uppercase()
+            val isLossless = ext in setOf("FLAC", "ALAC", "WAV", "AIFF")
+
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onPlay(track) }
                     .testTag("audio_card_${track.id}"),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.8.dp, GlassBorder),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    }
+                    AsyncMediaThumbnail(
+                        item = track,
+                        metadataExtractor = metadataExtractor,
+                        cornerRadius = 10.dp,
+                        iconSize = 24.dp,
+                        modifier = Modifier.size(48.dp)
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                track.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isLossless) {
+                                Text(
+                                    text = ext,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldSuccess
+                                )
+                            }
+                        }
                         Text(
                             "${track.artist} • ${track.album} • ${FormatUtils.formatDuration(track.durationMs)}",
                             style = MaterialTheme.typography.bodyMedium,
@@ -638,11 +999,13 @@ private fun PlaylistsList(
         return
     }
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 96.dp),
+        contentPadding = PaddingValues(bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(playlists, key = { it.id }) { pl ->
             Card(
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.8.dp, GlassBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { onPlay(pl.id) }
@@ -651,7 +1014,7 @@ private fun PlaylistsList(
                     modifier = Modifier.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = SkyAccent)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(pl.name, style = MaterialTheme.typography.titleMedium)
@@ -669,15 +1032,18 @@ private fun PlaylistsList(
 @Composable
 private fun NetworkStreamDialog(
     offlineOnly: Boolean,
+    savedStreams: List<SavedStream>,
     onDismiss: () -> Unit,
-    onPlayStream: (String, String?) -> Unit
+    onPlayStream: (String, String?) -> Unit,
+    onSaveStream: (String, String) -> Unit,
+    onDeleteSavedStream: (Long) -> Unit
 ) {
     var url by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Open Network Stream") },
+        title = { Text("Network & Saved Streams") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (offlineOnly) {
@@ -697,19 +1063,54 @@ private fun NetworkStreamDialog(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Optional Title") },
+                    label = { Text("Stream Title (Optional)") },
                     singleLine = true
                 )
+                if (url.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { onSaveStream(url.trim(), title.trim()) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save Stream Bookmark")
+                    }
+                }
+                if (savedStreams.isNotEmpty()) {
+                    Text("Saved Streams", style = MaterialTheme.typography.titleMedium)
+                    savedStreams.take(5).forEach { s ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !offlineOnly) { onPlayStream(s.url, s.title) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(s.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(s.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = { onDeleteSavedStream(s.id) }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete Stream", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(
+            Button(
                 enabled = !offlineOnly && url.isNotBlank(),
                 onClick = { onPlayStream(url.trim(), title.trim().ifBlank { null }) }
             ) { Text("Play") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
 }
@@ -720,6 +1121,8 @@ fun EmptyStateCard(title: String, subtitle: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 24.dp),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(0.8.dp, GlassBorder),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

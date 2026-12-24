@@ -110,6 +110,8 @@ class PlaybackController @Inject constructor(
     private val _state = MutableStateFlow(PlaybackSnapshot())
     val state: StateFlow<PlaybackSnapshot> = _state.asStateFlow()
 
+    val spectrumBands: StateFlow<FloatArray> = dspAudioProcessor.spectrumBands
+
     @Volatile
     private var exoPlayer: ExoPlayer? = null
 
@@ -123,6 +125,7 @@ class PlaybackController @Inject constructor(
     private var autoResumeVideos: Boolean = true
     private var gaplessPlayback: Boolean = true
     private var lastProgressSaveAtMs: Long = 0L
+    private var speedBeforeHoldBoost: Float? = null
 
     private val tickerRunnable = object : Runnable {
         override fun run() {
@@ -588,6 +591,91 @@ class PlaybackController @Inject constructor(
         setPlaybackSpeed(_state.value.playbackSpeed, enabled)
     }
 
+    /**
+     * Hold-anywhere temporary 2.0x speed boost (MX / MPV / YouTube gesture).
+     * Snaps cleanly back to previous playback speed on release.
+     */
+    fun setHoldSpeedBoost(active: Boolean) {
+        if (active) {
+            if (_state.value.isHoldSpeedBoostActive) return
+            val original = _state.value.playbackSpeed
+            speedBeforeHoldBoost = original
+            val boosted = maxOf(2.0f, (original * 1.5f)).coerceAtMost(4.0f)
+            val pitch = if (_state.value.pitchCorrection) 1.0f else boosted
+            exoPlayer?.playbackParameters = PlaybackParameters(boosted, pitch)
+            _state.update { it.copy(playbackSpeed = boosted, isHoldSpeedBoostActive = true) }
+        } else {
+            if (!_state.value.isHoldSpeedBoostActive) return
+            val restored = (speedBeforeHoldBoost ?: 1.0f).coerceIn(0.25f, 4.0f)
+            speedBeforeHoldBoost = null
+            val pitch = if (_state.value.pitchCorrection) 1.0f else restored
+            exoPlayer?.playbackParameters = PlaybackParameters(restored, pitch)
+            _state.update { it.copy(playbackSpeed = restored, isHoldSpeedBoostActive = false) }
+        }
+    }
+
+    fun skipIntro(seconds: Int = 85) {
+        seekBy(seconds.coerceIn(5, 300) * 1000L)
+    }
+
+    fun setVolumeBoostPercent(percent: Int) {
+        val clamped = percent.coerceIn(100, 200)
+        dspAudioProcessor.setVolumeBoostPercent(clamped)
+        _state.update { it.copy(volumeBoostPercent = clamped) }
+    }
+
+    fun updateVideoTransform(transform: com.apexmedia.player.core.model.VideoTransformState) {
+        _state.update { it.copy(videoTransform = transform) }
+    }
+
+    fun selectVideoPicturePreset(preset: com.apexmedia.player.core.model.VideoPicturePreset) {
+        _state.update { it.copy(videoTransform = it.videoTransform.withPreset(preset)) }
+    }
+
+    fun toggleVideoMirror() {
+        _state.update { it.copy(videoTransform = it.videoTransform.copy(mirrorHorizontal = !it.videoTransform.mirrorHorizontal)) }
+    }
+
+    fun toggleVideoFlip() {
+        _state.update { it.copy(videoTransform = it.videoTransform.copy(flipVertical = !it.videoTransform.flipVertical)) }
+    }
+
+    fun rotateVideo90() {
+        _state.update { it.copy(videoTransform = it.videoTransform.rotate90()) }
+    }
+
+    fun resetVideoTransform() {
+        _state.update { it.copy(videoTransform = com.apexmedia.player.core.model.VideoTransformState()) }
+    }
+
+    fun addBookmarkAtCurrentPosition(label: String = "") {
+        val item = _state.value.currentItem ?: return
+        val pos = _state.value.positionMs
+        scope.launch {
+            repository.addBookmark(item.id, pos, label)
+            val refreshed = repository.getBookmarksForMedia(item.id)
+            _state.update { it.copy(bookmarks = refreshed) }
+        }
+    }
+
+    fun deleteBookmark(bookmarkId: Long) {
+        val item = _state.value.currentItem ?: return
+        scope.launch {
+            repository.deleteBookmark(bookmarkId)
+            val refreshed = repository.getBookmarksForMedia(item.id)
+            _state.update { it.copy(bookmarks = refreshed) }
+        }
+    }
+
+    fun jumpToBookmark(bookmark: com.apexmedia.player.core.model.MediaBookmark) {
+        seekTo(bookmark.positionMs)
+    }
+
+    suspend fun captureCurrentFrameScreenshot(): String? {
+        val item = _state.value.currentItem ?: return null
+        return metadataExtractor.captureFrameScreenshot(item, _state.value.positionMs)
+    }
+
     suspend fun setDecoderMode(mode: DecoderMode) = engineMutex.withLock {
         val current = _state.value
         val wasPlaying = current.isPlaying
@@ -1047,6 +1135,11 @@ class PlaybackController @Inject constructor(
         val audioList = ArrayList<AudioTrackInfo>()
         val embeddedSubs = ArrayList<SubtitleTrackInfo>()
         var detectedFrameRate = _state.value.videoFrameRate
+        var detectedVideoCodec = _state.value.videoCodecName
+        var detectedVideoBitrateKbps = _state.value.videoBitrateKbps
+        var detectedAudioCodec = _state.value.audioCodecName
+        var detectedAudioChannels = _state.value.audioChannelCount
+        var detectedAudioSampleRate = _state.value.audioSampleRateHz
         val existingDelays = _state.value.audioDelayByTrackMs
 
         tracks.groups.forEachIndexed { groupIdx, group ->
@@ -1055,13 +1148,23 @@ class PlaybackController @Inject constructor(
                 val selected = group.isTrackSelected(trackIdx)
                 when (group.type) {
                     C.TRACK_TYPE_VIDEO -> {
-                        if (format.frameRate > 0f) detectedFrameRate = format.frameRate
+                        if (selected || detectedVideoCodec.isEmpty()) {
+                            if (format.frameRate > 0f) detectedFrameRate = format.frameRate
+                            val mime = format.sampleMimeType?.substringAfter('/')?.uppercase().orEmpty()
+                            detectedVideoCodec = format.codecs?.takeIf { it.isNotBlank() }?.let { "$mime ($it)" } ?: mime
+                            if (format.bitrate > 0) detectedVideoBitrateKbps = format.bitrate / 1000
+                        }
                     }
 
                     C.TRACK_TYPE_AUDIO -> {
                         val id = format.id ?: "audio_${groupIdx}_$trackIdx"
                         val lang = format.language?.uppercase() ?: "UND"
                         val label = format.label ?: "$lang (${format.channelCount}ch ${format.sampleMimeType?.substringAfter('/') ?: ""})"
+                        if (selected || detectedAudioCodec.isEmpty()) {
+                            detectedAudioCodec = format.sampleMimeType?.substringAfter('/')?.uppercase() ?: "AUDIO"
+                            if (format.channelCount > 0) detectedAudioChannels = format.channelCount
+                            if (format.sampleRate > 0) detectedAudioSampleRate = format.sampleRate
+                        }
                         audioList.add(
                             AudioTrackInfo(
                                 id = id,
@@ -1109,13 +1212,19 @@ class PlaybackController @Inject constructor(
                 audioTracks = audioList,
                 selectedAudioTrackId = selectedAudio,
                 subtitleTracks = embeddedSubs + existingExternal,
-                videoFrameRate = detectedFrameRate
+                videoFrameRate = detectedFrameRate,
+                videoCodecName = detectedVideoCodec,
+                videoBitrateKbps = detectedVideoBitrateKbps,
+                audioCodecName = detectedAudioCodec,
+                audioChannelCount = detectedAudioChannels,
+                audioSampleRateHz = detectedAudioSampleRate
             )
         }
     }
 
     private suspend fun loadPreferencesAndSidecarsFor(item: MediaItem) {
         val prefs = repository.getTrackPreferences(item.id)
+        val bookmarks = repository.getBookmarksForMedia(item.id)
         val adjacentSubs = repository.findAdjacentSubtitles(item)
         val externalTracks = adjacentSubs.map { (name, uri) ->
             SubtitleTrackInfo(
@@ -1139,6 +1248,7 @@ class PlaybackController @Inject constructor(
             current.copy(
                 subtitleTracks = embeddedOnly + externalTracks,
                 lyrics = lyricsDoc,
+                bookmarks = bookmarks,
                 subtitleDelayMs = prefs.subtitleDelayMs,
                 audioDelayByTrackMs = prefs.audioDelayByTrackMs
             )

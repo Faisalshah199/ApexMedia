@@ -66,9 +66,18 @@ data class PlaybackSnapshot(
     val outputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
     val resumeOnConnectEnabled: Boolean = false,
     val focusDuckMultiplier: Float = 1.0f,
+    val volumeBoostPercent: Int = 100,
+    val isHoldSpeedBoostActive: Boolean = false,
+    val videoTransform: com.apexmedia.player.core.model.VideoTransformState = com.apexmedia.player.core.model.VideoTransformState(),
+    val bookmarks: List<com.apexmedia.player.core.model.MediaBookmark> = emptyList(),
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
-    val videoFrameRate: Float = 0f
+    val videoFrameRate: Float = 0f,
+    val videoCodecName: String = "",
+    val videoBitrateKbps: Int = 0,
+    val audioCodecName: String = "",
+    val audioChannelCount: Int = 2,
+    val audioSampleRateHz: Int = 48_000
 ) {
     val currentItem: MediaItem?
         get() = queue.getOrNull(currentIndex)

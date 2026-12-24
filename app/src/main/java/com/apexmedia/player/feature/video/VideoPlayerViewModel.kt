@@ -8,9 +8,12 @@ import androidx.lifecycle.viewModelScope
 import com.apexmedia.player.core.datastore.SettingsRepository
 import com.apexmedia.player.core.model.AspectRatioMode
 import com.apexmedia.player.core.model.DecoderMode
+import com.apexmedia.player.core.model.MediaBookmark
 import com.apexmedia.player.core.model.OrientationMode
 import com.apexmedia.player.core.model.PlaybackMode
 import com.apexmedia.player.core.model.SubtitleStyle
+import com.apexmedia.player.core.model.VideoPicturePreset
+import com.apexmedia.player.core.model.VideoTransformState
 import com.apexmedia.player.engine.playback.MediaMetadataExtractor
 import com.apexmedia.player.engine.playback.PlaybackController
 import com.apexmedia.player.engine.playback.PlaybackSnapshot
@@ -21,7 +24,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
@@ -35,17 +37,20 @@ enum class PlayerSheet {
     SPEED_AND_LOOP,
     DECODER_AND_ASPECT,
     DSP_EQUALIZER,
-    SLEEP_TIMER
+    SLEEP_TIMER,
+    PICTURE_AND_TRANSFORM,
+    BOOKMARKS
 }
 
 data class GestureOverlayState(
     val brightnessPercent: Int? = null,
-    val volumePercent: Int? = null,
+    val volumePercent: Int? = null, // 0..200 (101..200 = MX software boost!)
     val scrubTargetMs: Long? = null,
     val scrubDeltaMs: Long = 0L,
     val scrubPreviewBitmap: Bitmap? = null,
     val doubleTapSeekLabel: String? = null,
-    val zoomLabel: String? = null
+    val zoomLabel: String? = null,
+    val statusToast: String? = null
 )
 
 data class VideoPlayerUiState(
@@ -55,7 +60,9 @@ data class VideoPlayerUiState(
     val gestureOverlay: GestureOverlayState = GestureOverlayState(),
     val doubleTapSeekSeconds: Int = 10,
     val keepScreenOn: Boolean = true,
-    val inPipMode: Boolean = false
+    val inPipMode: Boolean = false,
+    val showStatsForNerds: Boolean = false,
+    val showRemainingTime: Boolean = false
 )
 
 @HiltViewModel
@@ -77,6 +84,7 @@ class VideoPlayerViewModel @Inject constructor(
     private var unlockGuardJob: Job? = null
     private var scrubPreviewJob: Job? = null
     private var doubleTapClearJob: Job? = null
+    private var toastClearJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -89,7 +97,6 @@ class VideoPlayerViewModel @Inject constructor(
                 }
             }
         }
-        // Persist playback snapshot to SavedStateHandle for process-death survival
         viewModelScope.launch {
             playbackController.state.collect { snap ->
                 if (snap.queue.isNotEmpty()) {
@@ -112,7 +119,6 @@ class VideoPlayerViewModel @Inject constructor(
     fun toggleControlsVisibility() {
         val locked = playbackState.value.isScreenLocked
         if (locked) {
-            // Accidental-tap guard: single tap shows temporary unlock button without unlocking
             armUnlockGuard()
             return
         }
@@ -129,7 +135,7 @@ class VideoPlayerViewModel @Inject constructor(
     private fun scheduleAutoHideControls() {
         autoHideJob?.cancel()
         autoHideJob = viewModelScope.launch {
-            delay(4_000L)
+            delay(4_500L)
             if (_uiState.value.activeSheet == PlayerSheet.NONE && playbackState.value.isPlaying) {
                 _uiState.update { it.copy(controlsVisible = false) }
             }
@@ -148,10 +154,6 @@ class VideoPlayerViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Two-stage accidental-tap unlock guard:
-     * 1st tap arms unlock confirmation for 3 seconds; 2nd intentional tap (or long press) unlocks.
-     */
     fun onLockButtonPressed() {
         if (_uiState.value.unlockConfirmArmed) {
             unlockGuardJob?.cancel()
@@ -172,6 +174,14 @@ class VideoPlayerViewModel @Inject constructor(
         }
     }
 
+    fun toggleStatsForNerds() {
+        _uiState.update { it.copy(showStatsForNerds = !it.showStatsForNerds) }
+    }
+
+    fun toggleRemainingTime() {
+        _uiState.update { it.copy(showRemainingTime = !it.showRemainingTime) }
+    }
+
     fun openSheet(sheet: PlayerSheet) {
         autoHideJob?.cancel()
         _uiState.update { it.copy(activeSheet = sheet, controlsVisible = true) }
@@ -182,15 +192,29 @@ class VideoPlayerViewModel @Inject constructor(
         scheduleAutoHideControls()
     }
 
+    fun showToast(message: String) {
+        _uiState.update { it.copy(gestureOverlay = it.gestureOverlay.copy(statusToast = message)) }
+        toastClearJob?.cancel()
+        toastClearJob = viewModelScope.launch {
+            delay(1_800L)
+            _uiState.update { it.copy(gestureOverlay = it.gestureOverlay.copy(statusToast = null)) }
+        }
+    }
+
     fun onBrightnessGesture(percent: Int) {
         _uiState.update {
             it.copy(gestureOverlay = it.gestureOverlay.copy(brightnessPercent = percent.coerceIn(1, 100)))
         }
     }
 
+    /**
+     * Supports 0..100% hardware system volume and seamlessly scales 101..200% into Apex software boost.
+     */
     fun onVolumeGesture(percent: Int) {
+        val clamped = percent.coerceIn(0, 200)
+        playbackController.setVolumeBoostPercent(clamped.coerceAtLeast(100))
         _uiState.update {
-            it.copy(gestureOverlay = it.gestureOverlay.copy(volumePercent = percent.coerceIn(0, 100)))
+            it.copy(gestureOverlay = it.gestureOverlay.copy(volumePercent = clamped))
         }
     }
 
@@ -207,7 +231,7 @@ class VideoPlayerViewModel @Inject constructor(
         val uri = playbackState.value.currentItem?.uri ?: return
         scrubPreviewJob?.cancel()
         scrubPreviewJob = viewModelScope.launch {
-            delay(40L) // Throttle frame decode during rapid drags
+            delay(40L)
             val thumb = metadataExtractor.extractScrubPreviewFrame(uri, clamped)
             _uiState.update {
                 it.copy(gestureOverlay = it.gestureOverlay.copy(scrubPreviewBitmap = thumb))
@@ -244,11 +268,61 @@ class VideoPlayerViewModel @Inject constructor(
         }
     }
 
+    fun onHoldSpeedBoost(active: Boolean) {
+        playbackController.setHoldSpeedBoost(active)
+    }
+
+    fun onSkipIntro() {
+        playbackController.skipIntro(85)
+        showToast("Skipped Intro (+85s)")
+    }
+
+    fun onCaptureScreenshot() {
+        viewModelScope.launch {
+            val saved = playbackController.captureCurrentFrameScreenshot()
+            if (saved != null) {
+                showToast("Saved frame: $saved")
+            } else {
+                showToast("Frame capture unavailable for this source")
+            }
+        }
+    }
+
+    fun onQuickAddBookmark(label: String = "") {
+        playbackController.addBookmarkAtCurrentPosition(label)
+        showToast("Bookmark added")
+    }
+
+    fun onDeleteBookmark(id: Long) = playbackController.deleteBookmark(id)
+    fun onJumpToBookmark(bookmark: MediaBookmark) {
+        playbackController.jumpToBookmark(bookmark)
+        showToast("Jumped to ${bookmark.label}")
+    }
+
+    fun onQuickToggleDecoder() {
+        val next = if (playbackState.value.decoderMode == DecoderMode.SOFTWARE) {
+            DecoderMode.HARDWARE
+        } else {
+            DecoderMode.SOFTWARE
+        }
+        setDecoderMode(next)
+        showToast(if (next == DecoderMode.SOFTWARE) "Switched to SW / FFmpeg" else "Switched to HW Decoder")
+    }
+
+    fun onCycleAspectRatio() {
+        val modes = listOf(AspectRatioMode.FIT, AspectRatioMode.FILL, AspectRatioMode.STRETCH, AspectRatioMode.RATIO_16_9, AspectRatioMode.RATIO_21_9)
+        val cur = playbackState.value.aspectRatioMode
+        val next = modes[(modes.indexOf(cur) + 1) % modes.size]
+        setAspectRatio(next)
+        showToast("Aspect: ${next.label}")
+    }
+
     fun clearGestureOverlays() {
         _uiState.update {
             it.copy(
                 gestureOverlay = GestureOverlayState(
-                    doubleTapSeekLabel = it.gestureOverlay.doubleTapSeekLabel
+                    doubleTapSeekLabel = it.gestureOverlay.doubleTapSeekLabel,
+                    statusToast = it.gestureOverlay.statusToast
                 )
             )
         }
@@ -294,6 +368,13 @@ class VideoPlayerViewModel @Inject constructor(
     fun selectSubtitleTrack(id: String?) = playbackController.selectSubtitleTrack(id)
     fun setSubtitleDelay(ms: Long) = playbackController.setSubtitleDelayMs(ms)
     fun updateSubtitleStyle(style: SubtitleStyle) = playbackController.updateSubtitleStyle(style)
+    fun setVolumeBoost(percent: Int) = playbackController.setVolumeBoostPercent(percent)
+    fun updateVideoTransform(t: VideoTransformState) = playbackController.updateVideoTransform(t)
+    fun selectPicturePreset(p: VideoPicturePreset) = playbackController.selectVideoPicturePreset(p)
+    fun toggleMirror() = playbackController.toggleVideoMirror()
+    fun toggleFlip() = playbackController.toggleVideoFlip()
+    fun rotate90() = playbackController.rotateVideo90()
+    fun resetTransform() = playbackController.resetVideoTransform()
 
     fun loadExternalSubtitleUri(uri: Uri, label: String) {
         viewModelScope.launch {

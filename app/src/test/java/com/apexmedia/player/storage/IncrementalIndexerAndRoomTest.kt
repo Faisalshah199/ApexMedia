@@ -74,6 +74,8 @@ class IncrementalIndexerAndRoomTest {
             historyDao = database.historyDao(),
             playlistDao = database.playlistDao(),
             safRootDao = database.safRootDao(),
+            bookmarkDao = database.bookmarkDao(),
+            savedStreamDao = database.savedStreamDao(),
             scanner = fakeScanner,
             fileOps = FakeFileOps(),
             dispatchers = immediateDispatchers
@@ -83,6 +85,41 @@ class IncrementalIndexerAndRoomTest {
     @After
     fun tearDown() {
         database.close()
+    }
+
+    @Test
+    fun bookmarksAndSavedStreams_persistSortAndCleanOrphansOnSync() = runTest {
+        val movie = MediaItem(
+            id = "ms_video_bm",
+            uri = "content://media/external/video/media/77",
+            title = "Dune Part Two",
+            displayName = "dune2.mkv",
+            mediaType = MediaType.VIDEO,
+            storageSource = StorageSource.MEDIA_STORE,
+            durationMs = 9_960_000L,
+            sizeBytes = 5_000_000_000L,
+            dateModifiedSec = 1000L
+        )
+        fakeScanner.mediaStoreItems = listOf(movie)
+        repository.syncAllStorage()
+
+        repository.addBookmark("ms_video_bm", 90_000L, "Worm Ride")
+        repository.addBookmark("ms_video_bm", 30_000L, "Opening")
+        val ordered = repository.getBookmarksForMedia("ms_video_bm")
+        assertEquals(listOf("Opening", "Worm Ride"), ordered.map { it.label })
+
+        // Deleting media item cleans orphaned bookmarks on sync
+        fakeScanner.mediaStoreItems = emptyList()
+        repository.syncAllStorage()
+        assertTrue(repository.getBookmarksForMedia("ms_video_bm").isEmpty())
+
+        // Saved stream bookmark CRUD
+        val streamId = repository.saveStream("https://streams.local/ch1.m3u8", "Chill Lo-Fi TV")
+        val streams = repository.observeSavedStreams().first()
+        assertEquals(1, streams.size)
+        assertEquals("Chill Lo-Fi TV", streams.first().title)
+        repository.deleteSavedStream(streamId)
+        assertTrue(repository.observeSavedStreams().first().isEmpty())
     }
 
     @Test

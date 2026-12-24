@@ -1,6 +1,7 @@
 package com.apexmedia.player.ui.navigation
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,7 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -37,10 +41,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,7 +52,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
+import com.apexmedia.player.core.model.MediaBookmark
 import com.apexmedia.player.core.model.MediaType
+import com.apexmedia.player.core.model.VideoPicturePreset
+import com.apexmedia.player.core.model.VideoTransformState
+import com.apexmedia.player.engine.dsp.ApexDspAudioProcessor
+import com.apexmedia.player.engine.playback.MediaMetadataExtractor
 import com.apexmedia.player.engine.playback.PlaybackSnapshot
 import com.apexmedia.player.feature.audio.AudioPlayerScreen
 import com.apexmedia.player.feature.browser.FileBrowserScreen
@@ -62,6 +69,9 @@ import com.apexmedia.player.feature.settings.SettingsScreen
 import com.apexmedia.player.feature.video.PlayerSheet
 import com.apexmedia.player.feature.video.VideoPlayerScreen
 import com.apexmedia.player.feature.video.VideoPlayerUiState
+import com.apexmedia.player.ui.components.AsyncMediaThumbnail
+import com.apexmedia.player.ui.theme.GlassBorder
+import com.apexmedia.player.ui.theme.SkyAccent
 
 enum class TopDestination(val label: String, val icon: ImageVector) {
     VIDEOS("Videos", Icons.Default.Movie),
@@ -93,13 +103,14 @@ fun ApexAppShell(
     onPickExternalSubtitle: () -> Unit,
     onLibraryAction: LibraryCallbacks,
     onVideoAction: VideoCallbacks,
+    metadataExtractor: MediaMetadataExtractor? = null,
+    spectrumBands: FloatArray = FloatArray(ApexDspAudioProcessor.SPECTRUM_BAND_COUNT),
     modifier: Modifier = Modifier
 ) {
     var selectedDest by rememberSaveable { mutableStateOf(TopDestination.VIDEOS) }
     val useRail = widthSizeClass != WindowWidthSizeClass.Compact
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded
 
-    // In PiP mode, always render VideoPlayerScreen clean without navigation chrome
     if (videoUiState.inPipMode || activeOverlay == FullScreenOverlay.VIDEO_PLAYER) {
         VideoPlayerScreen(
             snapshot = playbackState,
@@ -142,6 +153,23 @@ fun ApexAppShell(
             onUpdateDsp = onVideoAction.onUpdateDsp,
             onSelectEqPreset = onVideoAction.onSelectEqPreset,
             onUpdateEqBand = onVideoAction.onUpdateEqBand,
+            onHoldSpeedBoost = onVideoAction.onHoldSpeedBoost,
+            onSkipIntro = onVideoAction.onSkipIntro,
+            onCaptureScreenshot = onVideoAction.onCaptureScreenshot,
+            onToggleStatsForNerds = onVideoAction.onToggleStatsForNerds,
+            onToggleRemainingTime = onVideoAction.onToggleRemainingTime,
+            onQuickToggleDecoder = onVideoAction.onQuickToggleDecoder,
+            onCycleAspectRatio = onVideoAction.onCycleAspectRatio,
+            onAddBookmark = onVideoAction.onAddBookmark,
+            onDeleteBookmark = onVideoAction.onDeleteBookmark,
+            onJumpToBookmark = onVideoAction.onJumpToBookmark,
+            onSetVolumeBoost = onVideoAction.onSetVolumeBoost,
+            onSelectPicturePreset = onVideoAction.onSelectPicturePreset,
+            onUpdateVideoTransform = onVideoAction.onUpdateVideoTransform,
+            onToggleMirror = onVideoAction.onToggleMirror,
+            onToggleFlip = onVideoAction.onToggleFlip,
+            onRotate90 = onVideoAction.onRotate90,
+            onResetTransform = onVideoAction.onResetTransform,
             modifier = modifier
         )
         return
@@ -151,6 +179,7 @@ fun ApexAppShell(
         AudioPlayerScreen(
             snapshot = playbackState,
             artworkBitmap = currentArtwork,
+            spectrumBands = spectrumBands,
             onBack = { onChangeOverlay(FullScreenOverlay.NONE) },
             onTogglePlayPause = onVideoAction.onTogglePlayPause,
             onSeekTo = onVideoAction.onSeekTo,
@@ -183,6 +212,7 @@ fun ApexAppShell(
                     if (playbackState.currentItem != null) {
                         MiniPlayerBar(
                             snapshot = playbackState,
+                            metadataExtractor = metadataExtractor,
                             onClick = {
                                 val type = playbackState.currentItem?.mediaType
                                 onChangeOverlay(
@@ -233,18 +263,23 @@ fun ApexAppShell(
                     TopDestination.VIDEOS -> VideosLibraryScreen(
                         uiState = libraryState,
                         isExpanded = isExpanded,
+                        metadataExtractor = metadataExtractor,
                         onSearchChanged = onLibraryAction.onSearchChanged,
                         onSortChanged = onLibraryAction.onSortChanged,
+                        onToggleGridMode = onLibraryAction.onToggleVideoGridMode,
                         onSync = onLibraryAction.onSync,
                         onPlayItem = onLibraryAction.onPlayItem,
                         onPlayNext = onLibraryAction.onPlayNext,
                         onAddToQueue = onLibraryAction.onAddToQueue,
                         onToggleFavorite = onLibraryAction.onToggleFavorite,
-                        onOpenNetworkStream = onLibraryAction.onOpenNetworkStream
+                        onOpenNetworkStream = onLibraryAction.onOpenNetworkStream,
+                        onSaveStream = onLibraryAction.onSaveStream,
+                        onDeleteSavedStream = onLibraryAction.onDeleteSavedStream
                     )
 
                     TopDestination.MUSIC -> MusicLibraryScreen(
                         uiState = libraryState,
+                        metadataExtractor = metadataExtractor,
                         onTabSelected = onLibraryAction.onMusicTabSelected,
                         onSearchChanged = onLibraryAction.onSearchChanged,
                         onPlayItem = onLibraryAction.onPlayItem,
@@ -299,10 +334,10 @@ fun ApexAppShell(
                     )
                 }
 
-                // Floating MiniPlayer on Medium/Expanded where there is no bottom bar
                 if (useRail && playbackState.currentItem != null) {
                     MiniPlayerBar(
                         snapshot = playbackState,
+                        metadataExtractor = metadataExtractor,
                         onClick = {
                             val type = playbackState.currentItem?.mediaType
                             onChangeOverlay(
@@ -319,7 +354,6 @@ fun ApexAppShell(
                 }
             }
 
-            // Adaptive Tablet / Unfolded Foldable Split Pane: Persistent Queue side-panel
             if (isExpanded && selectedDest != TopDestination.QUEUE) {
                 VerticalDivider()
                 QueueAndHistoryScreen(
@@ -345,46 +379,70 @@ fun ApexAppShell(
 @Composable
 private fun MiniPlayerBar(
     snapshot: PlaybackSnapshot,
+    metadataExtractor: MediaMetadataExtractor?,
     onClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val item = snapshot.currentItem ?: return
+    val progress = if (snapshot.durationMs > 0L) {
+        (snapshot.positionMs.toFloat() / snapshot.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
             .clickable(onClick = onClick)
             .testTag("mini_player_bar"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
-        tonalElevation = 6.dp
+        border = BorderStroke(0.8.dp, GlassBorder),
+        tonalElevation = 8.dp
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Icon(
-                imageVector = if (item.mediaType == MediaType.VIDEO) Icons.Default.Movie else Icons.Default.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(item.artist, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-            }
-            IconButton(onClick = onTogglePlayPause) {
-                Icon(
-                    imageVector = if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (snapshot.isPlaying) "Pause" else "Play"
+        Column {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                AsyncMediaThumbnail(
+                    item = item,
+                    metadataExtractor = metadataExtractor,
+                    cornerRadius = 10.dp,
+                    iconSize = 20.dp,
+                    modifier = Modifier.size(44.dp)
                 )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (item.mediaType == MediaType.VIDEO) item.folderName else item.artist,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+                IconButton(onClick = onTogglePlayPause) {
+                    Icon(
+                        imageVector = if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
+                        tint = SkyAccent
+                    )
+                }
+                IconButton(onClick = onSkipNext) {
+                    Icon(Icons.Default.SkipNext, contentDescription = "Next")
+                }
             }
-            IconButton(onClick = onSkipNext) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Next")
-            }
+            LinearProgressIndicator(
+                progress = { progress },
+                color = SkyAccent,
+                trackColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+            )
         }
     }
 }
@@ -428,7 +486,10 @@ data class LibraryCallbacks(
     val onAutoResumeVideosChanged: (Boolean) -> Unit,
     val onGaplessPlaybackChanged: (Boolean) -> Unit,
     val onKeepScreenOnChanged: (Boolean) -> Unit,
-    val onRemoveSafRoot: (String) -> Unit
+    val onRemoveSafRoot: (String) -> Unit,
+    val onToggleVideoGridMode: () -> Unit = {},
+    val onSaveStream: (String, String) -> Unit = { _, _ -> },
+    val onDeleteSavedStream: (Long) -> Unit = {}
 )
 
 data class VideoCallbacks(
@@ -465,5 +526,22 @@ data class VideoCallbacks(
     val onUpdateSubtitleStyle: (com.apexmedia.player.core.model.SubtitleStyle) -> Unit,
     val onUpdateDsp: (com.apexmedia.player.core.model.DspConfig) -> Unit,
     val onSelectEqPreset: (com.apexmedia.player.core.model.EqPreset) -> Unit,
-    val onUpdateEqBand: (Int, Float) -> Unit
+    val onUpdateEqBand: (Int, Float) -> Unit,
+    val onHoldSpeedBoost: (Boolean) -> Unit = {},
+    val onSkipIntro: () -> Unit = {},
+    val onCaptureScreenshot: () -> Unit = {},
+    val onToggleStatsForNerds: () -> Unit = {},
+    val onToggleRemainingTime: () -> Unit = {},
+    val onQuickToggleDecoder: () -> Unit = {},
+    val onCycleAspectRatio: () -> Unit = {},
+    val onAddBookmark: (String) -> Unit = {},
+    val onDeleteBookmark: (Long) -> Unit = {},
+    val onJumpToBookmark: (MediaBookmark) -> Unit = {},
+    val onSetVolumeBoost: (Int) -> Unit = {},
+    val onSelectPicturePreset: (VideoPicturePreset) -> Unit = {},
+    val onUpdateVideoTransform: (VideoTransformState) -> Unit = {},
+    val onToggleMirror: () -> Unit = {},
+    val onToggleFlip: () -> Unit = {},
+    val onRotate90: () -> Unit = {},
+    val onResetTransform: () -> Unit = {}
 )

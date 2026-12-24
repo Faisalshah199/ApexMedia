@@ -115,6 +115,8 @@ class MediaLibraryServiceLifecycleTest {
             historyDao = db.historyDao(),
             playlistDao = db.playlistDao(),
             safRootDao = db.safRootDao(),
+            bookmarkDao = db.bookmarkDao(),
+            savedStreamDao = db.savedStreamDao(),
             scanner = scanner,
             fileOps = fileOps,
             dispatchers = immediateDispatchers
@@ -267,5 +269,41 @@ class MediaLibraryServiceLifecycleTest {
         // Destroy cleanly (verifies BroadcastReceiver & AudioDeviceCallback unregister with zero leaks)
         serviceController.destroy()
         assertEquals(null, service.activeSession())
+    }
+
+    @Test
+    fun playbackController_cinemaToolsHoldSpeed200BoostAndTransformsWorkCleanly() {
+        // Hold-to-2x speed preserves & restores custom pre-hold speed (1.25x -> 2.0x -> 1.25x)
+        controller.setPlaybackSpeed(1.25f)
+        controller.setHoldSpeedBoost(true)
+        assertTrue(controller.state.value.isHoldSpeedBoostActive)
+        assertEquals(2.0f, controller.state.value.playbackSpeed, 0.01f)
+
+        controller.setHoldSpeedBoost(false)
+        assertFalse(controller.state.value.isHoldSpeedBoostActive)
+        assertEquals(1.25f, controller.state.value.playbackSpeed, 0.01f)
+
+        // 200% software volume boost clamps cleanly to [100, 200]
+        controller.setVolumeBoostPercent(250)
+        assertEquals(200, controller.state.value.volumeBoostPercent)
+        controller.setVolumeBoostPercent(80)
+        assertEquals(100, controller.state.value.volumeBoostPercent)
+
+        // Video mirror, flip, 90-degree rotation cycle, and Night picture preset
+        controller.toggleVideoMirror()
+        controller.toggleVideoFlip()
+        controller.rotateVideo90()
+        controller.rotateVideo90()
+        controller.selectVideoPicturePreset(com.apexmedia.player.core.model.VideoPicturePreset.NIGHT)
+        val vt = controller.state.value.videoTransform
+        assertTrue(vt.mirrorHorizontal)
+        assertTrue(vt.flipVertical)
+        assertEquals(180, vt.rotationDegrees)
+        assertEquals(com.apexmedia.player.core.model.VideoPicturePreset.NIGHT, vt.picturePreset)
+        assertTrue(vt.warmTintAlpha > 0.2f)
+
+        controller.resetVideoTransform()
+        assertEquals(0, controller.state.value.videoTransform.rotationDegrees)
+        assertFalse(controller.state.value.videoTransform.mirrorHorizontal)
     }
 }

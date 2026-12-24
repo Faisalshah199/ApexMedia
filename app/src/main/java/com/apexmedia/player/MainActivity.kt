@@ -141,6 +141,7 @@ class MainActivity : ComponentActivity() {
                 val widthSizeClass = calculateWindowSizeClass(this).widthSizeClass
                 val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
                 val playbackState by playbackController.state.collectAsStateWithLifecycle()
+                val spectrumBands by playbackController.spectrumBands.collectAsStateWithLifecycle()
                 val videoUiState by videoPlayerViewModel.uiState.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
                 var currentArtwork by remember { mutableStateOf<Bitmap?>(null) }
@@ -236,7 +237,10 @@ class MainActivity : ComponentActivity() {
                         onAutoResumeVideosChanged = libraryViewModel::setAutoResumeVideos,
                         onGaplessPlaybackChanged = libraryViewModel::setGaplessPlayback,
                         onKeepScreenOnChanged = libraryViewModel::setKeepScreenOnVideo,
-                        onRemoveSafRoot = libraryViewModel::removeSafFolder
+                        onRemoveSafRoot = libraryViewModel::removeSafFolder,
+                        onToggleVideoGridMode = libraryViewModel::toggleVideoGridMode,
+                        onSaveStream = libraryViewModel::saveStream,
+                        onDeleteSavedStream = libraryViewModel::deleteSavedStream
                     )
                 }
 
@@ -275,7 +279,24 @@ class MainActivity : ComponentActivity() {
                         onUpdateSubtitleStyle = videoPlayerViewModel::updateSubtitleStyle,
                         onUpdateDsp = playbackController::updateDspConfig,
                         onSelectEqPreset = playbackController::selectEqPreset,
-                        onUpdateEqBand = playbackController::updateEqBand
+                        onUpdateEqBand = playbackController::updateEqBand,
+                        onHoldSpeedBoost = videoPlayerViewModel::onHoldSpeedBoost,
+                        onSkipIntro = videoPlayerViewModel::onSkipIntro,
+                        onCaptureScreenshot = videoPlayerViewModel::onCaptureScreenshot,
+                        onToggleStatsForNerds = videoPlayerViewModel::toggleStatsForNerds,
+                        onToggleRemainingTime = videoPlayerViewModel::toggleRemainingTime,
+                        onQuickToggleDecoder = videoPlayerViewModel::onQuickToggleDecoder,
+                        onCycleAspectRatio = videoPlayerViewModel::onCycleAspectRatio,
+                        onAddBookmark = videoPlayerViewModel::onQuickAddBookmark,
+                        onDeleteBookmark = videoPlayerViewModel::onDeleteBookmark,
+                        onJumpToBookmark = videoPlayerViewModel::onJumpToBookmark,
+                        onSetVolumeBoost = videoPlayerViewModel::setVolumeBoost,
+                        onSelectPicturePreset = videoPlayerViewModel::selectPicturePreset,
+                        onUpdateVideoTransform = videoPlayerViewModel::updateVideoTransform,
+                        onToggleMirror = videoPlayerViewModel::toggleMirror,
+                        onToggleFlip = videoPlayerViewModel::toggleFlip,
+                        onRotate90 = videoPlayerViewModel::rotate90,
+                        onResetTransform = videoPlayerViewModel::resetTransform
                     )
                 }
 
@@ -293,7 +314,9 @@ class MainActivity : ComponentActivity() {
                     onPickSafFolder = { safTreeLauncher.launch(null) },
                     onPickExternalSubtitle = { externalSubtitleLauncher.launch(arrayOf("*/*")) },
                     onLibraryAction = libraryCallbacks,
-                    onVideoAction = videoCallbacks
+                    onVideoAction = videoCallbacks,
+                    metadataExtractor = metadataExtractor,
+                    spectrumBands = spectrumBands
                 )
             }
         }

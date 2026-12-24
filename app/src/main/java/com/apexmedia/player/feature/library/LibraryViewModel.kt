@@ -89,10 +89,17 @@ data class LibraryUiState(
     val searchResults: List<MediaItem> = emptyList(),
     val history: List<PlaybackHistoryEntity> = emptyList(),
     val safRoots: List<SafRootEntity> = emptyList(),
+    val savedStreams: List<com.apexmedia.player.core.model.SavedStream> = emptyList(),
+    val isVideoGridMode: Boolean = true,
     val settings: AppSettings = AppSettings()
 ) {
     val isSelectionMode: Boolean
         get() = selectedIds.isNotEmpty()
+
+    val continueWatching: List<MediaItem>
+        get() = videos.filter { it.resumePositionMs > 3000L && !it.isCompleted }
+            .sortedByDescending { it.lastPlayedAtMs }
+            .take(10)
 }
 
 @HiltViewModel
@@ -117,6 +124,7 @@ class LibraryViewModel @Inject constructor(
     private val _selectedIds = MutableStateFlow<Set<String>>(emptySet())
     private val _isSyncing = MutableStateFlow(false)
     private val _lastSyncReport = MutableStateFlow<SyncReport?>(null)
+    private val _isVideoGridMode = MutableStateFlow(true)
 
     private val _effects = MutableSharedFlow<LibraryEffect>()
     val effects: SharedFlow<LibraryEffect> = _effects.asSharedFlow()
@@ -142,6 +150,7 @@ class LibraryViewModel @Inject constructor(
     private val playlistsFlow = repository.observePlaylists()
     private val historyFlow = repository.observeHistory()
     private val safRootsFlow = repository.observeSafRoots()
+    private val savedStreamsFlow = repository.observeSavedStreams()
 
     private val folderItemsFlow = combine(_activeFolderPath, showHiddenFlow) { path, hidden ->
         path to hidden
@@ -164,6 +173,7 @@ class LibraryViewModel @Inject constructor(
         val selectedIds: Set<String>,
         val isSyncing: Boolean,
         val lastSyncReport: SyncReport?,
+        val isVideoGridMode: Boolean,
         val settings: AppSettings
     )
 
@@ -171,8 +181,8 @@ class LibraryViewModel @Inject constructor(
         combine(_searchQuery, _sortOrder, _musicTab, _browserFilter, _activeFolderPath) { q, sort, tab, filter, folder ->
             listOf(q, sort, tab, filter, folder)
         },
-        combine(_selectedIds, _isSyncing, _lastSyncReport, settingsFlow) { sel, sync, report, settings ->
-            listOf(sel, sync, report, settings)
+        combine(_selectedIds, _isSyncing, _lastSyncReport, _isVideoGridMode, settingsFlow) { sel, sync, report, grid, settings ->
+            listOf(sel, sync, report, grid, settings)
         }
     ) { first, second ->
         @Suppress("UNCHECKED_CAST")
@@ -185,7 +195,8 @@ class LibraryViewModel @Inject constructor(
             selectedIds = second[0] as Set<String>,
             isSyncing = second[1] as Boolean,
             lastSyncReport = second[2] as SyncReport?,
-            settings = second[3] as AppSettings
+            isVideoGridMode = second[3] as Boolean,
+            settings = second[4] as AppSettings
         )
     }
 
@@ -196,8 +207,8 @@ class LibraryViewModel @Inject constructor(
         combine(foldersFlow, folderItemsFlow, playlistsFlow, favoritesFlow, recentFlow) { f, fi, pl, fav, rec ->
             listOf(f, fi, pl, fav, rec)
         },
-        combine(mostPlayedFlow, searchResultsFlow, historyFlow, safRootsFlow) { mp, sr, hist, roots ->
-            listOf(mp, sr, hist, roots)
+        combine(mostPlayedFlow, searchResultsFlow, historyFlow, safRootsFlow, savedStreamsFlow) { mp, sr, hist, roots, streams ->
+            listOf(mp, sr, hist, roots, streams)
         }
     ) { g1, g2, g3 ->
         Triple(g1, g2, g3)
@@ -242,9 +253,27 @@ class LibraryViewModel @Inject constructor(
             searchResults = g3[1] as List<MediaItem>,
             history = g3[2] as List<PlaybackHistoryEntity>,
             safRoots = g3[3] as List<SafRootEntity>,
+            savedStreams = g3[4] as List<com.apexmedia.player.core.model.SavedStream>,
+            isVideoGridMode = meta.isVideoGridMode,
             settings = meta.settings
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), LibraryUiState())
+
+    fun toggleVideoGridMode() {
+        _isVideoGridMode.update { !it }
+    }
+
+    fun saveStream(url: String, title: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            repository.saveStream(url, title)
+            _effects.emit(LibraryEffect.ShowMessage("Saved stream bookmark"))
+        }
+    }
+
+    fun deleteSavedStream(id: Long) {
+        viewModelScope.launch { repository.deleteSavedStream(id) }
+    }
 
     fun syncLibrary() {
         if (_isSyncing.value) return

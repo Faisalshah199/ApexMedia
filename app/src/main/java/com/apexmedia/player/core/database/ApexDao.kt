@@ -221,3 +221,33 @@ interface SafRootDao {
     @Query("UPDATE saf_roots SET lastScannedAtMs = :timestampMs WHERE treeUri = :treeUri")
     suspend fun updateLastScanned(treeUri: String, timestampMs: Long)
 }
+
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM media_bookmarks WHERE mediaId = :mediaId ORDER BY positionMs ASC")
+    fun observeForMedia(mediaId: String): Flow<List<MediaBookmarkEntity>>
+
+    @Query("SELECT * FROM media_bookmarks WHERE mediaId = :mediaId ORDER BY positionMs ASC")
+    suspend fun getForMediaSync(mediaId: String): List<MediaBookmarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(bookmark: MediaBookmarkEntity): Long
+
+    @Query("DELETE FROM media_bookmarks WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM media_bookmarks WHERE mediaId NOT IN (SELECT id FROM media_items)")
+    suspend fun deleteOrphans(): Int
+}
+
+@Dao
+interface SavedStreamDao {
+    @Query("SELECT * FROM saved_streams ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<SavedStreamEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(stream: SavedStreamEntity): Long
+
+    @Query("DELETE FROM saved_streams WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}

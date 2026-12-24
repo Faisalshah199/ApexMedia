@@ -305,6 +305,63 @@ data class FolderNode(
     val totalSizeBytes: Long = 0L
 )
 
+enum class VideoPicturePreset(
+    val label: String,
+    val brightnessOffset: Float,
+    val contrast: Float,
+    val saturation: Float,
+    val warmTintAlpha: Float
+) {
+    STANDARD("Standard", 0f, 1.0f, 1.0f, 0f),
+    CINEMA("Cinema", -0.04f, 1.12f, 1.08f, 0.06f),
+    VIVID("Vivid", 0.04f, 1.18f, 1.28f, 0f),
+    NIGHT("Night Care", -0.08f, 0.96f, 0.90f, 0.24f),
+    MONO("Noir Mono", 0f, 1.15f, 0.0f, 0f)
+}
+
+data class VideoTransformState(
+    val mirrorHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val rotationDegrees: Int = 0, // 0, 90, 180, 270
+    val picturePreset: VideoPicturePreset = VideoPicturePreset.STANDARD,
+    val brightnessOffset: Float = 0f,   // -0.35f..+0.35f
+    val contrast: Float = 1.0f,         // 0.6f..1.5f
+    val saturation: Float = 1.0f,       // 0.0f..1.8f
+    val warmTintAlpha: Float = 0f       // 0.0f..0.40f
+) {
+    fun withPreset(preset: VideoPicturePreset): VideoTransformState = copy(
+        picturePreset = preset,
+        brightnessOffset = preset.brightnessOffset,
+        contrast = preset.contrast,
+        saturation = preset.saturation,
+        warmTintAlpha = preset.warmTintAlpha
+    )
+
+    fun rotate90(): VideoTransformState = copy(rotationDegrees = (rotationDegrees + 90) % 360)
+}
+
+enum class VisualizerStyle(val label: String) {
+    BARS("Spectrum Bars"),
+    MIRROR_WAVE("Mirror Wave"),
+    RADIAL_PULSE("Pulse Ring")
+}
+
+data class MediaBookmark(
+    val id: Long = 0L,
+    val mediaId: String,
+    val positionMs: Long,
+    val label: String,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class SavedStream(
+    val id: Long = 0L,
+    val url: String,
+    val title: String,
+    val category: String = "Stream",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
 data class AppSettings(
     val offlineOnlyMode: Boolean = false,
     val defaultDecoderMode: DecoderMode = DecoderMode.AUTO,

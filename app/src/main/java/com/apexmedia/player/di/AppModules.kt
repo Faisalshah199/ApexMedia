@@ -32,6 +32,7 @@ object DatabaseModule {
     @Singleton
     fun provideApexDatabase(@ApplicationContext context: Context): ApexDatabase =
         Room.databaseBuilder(context, ApexDatabase::class.java, ApexDatabase.DATABASE_NAME)
+            .addMigrations(ApexDatabase.MIGRATION_1_2)
             .fallbackToDestructiveMigration()
             .build()
 
@@ -49,6 +50,12 @@ object DatabaseModule {
 
     @Provides
     fun provideSafRootDao(db: ApexDatabase): SafRootDao = db.safRootDao()
+
+    @Provides
+    fun provideBookmarkDao(db: ApexDatabase): com.apexmedia.player.core.database.BookmarkDao = db.bookmarkDao()
+
+    @Provides
+    fun provideSavedStreamDao(db: ApexDatabase): com.apexmedia.player.core.database.SavedStreamDao = db.savedStreamDao()
 }
 
 @Module

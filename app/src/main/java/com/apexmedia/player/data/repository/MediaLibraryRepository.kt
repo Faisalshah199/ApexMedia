@@ -64,6 +64,8 @@ class MediaLibraryRepository @Inject constructor(
     private val historyDao: HistoryDao,
     private val playlistDao: PlaylistDao,
     private val safRootDao: SafRootDao,
+    private val bookmarkDao: com.apexmedia.player.core.database.BookmarkDao,
+    private val savedStreamDao: com.apexmedia.player.core.database.SavedStreamDao,
     private val scanner: MediaStorageScanner,
     private val fileOps: FileOperationsManager,
     private val dispatchers: DispatcherProvider
@@ -208,15 +210,59 @@ class MediaLibraryRepository @Inject constructor(
             mediaDao.deleteByIds(safDiff.orphanIds)
         }
 
-        // Clean orphaned cross-references and preferences
+        // Clean orphaned cross-references, preferences, and bookmarks
         trackPreferencesDao.deleteOrphans()
         playlistDao.deleteOrphanTracks()
+        bookmarkDao.deleteOrphans()
 
         SyncReport(
             upsertedCount = msDiff.toUpsert.size + safDiff.toUpsert.size,
             orphansRemoved = msDiff.orphanIds.size + safDiff.orphanIds.size,
             unchangedCount = msDiff.unchangedCount + safDiff.unchangedCount
         )
+    }
+
+    fun observeBookmarksForMedia(mediaId: String): Flow<List<com.apexmedia.player.core.model.MediaBookmark>> =
+        bookmarkDao.observeForMedia(mediaId).map { rows -> rows.map { it.toDomain() } }
+
+    suspend fun getBookmarksForMedia(mediaId: String): List<com.apexmedia.player.core.model.MediaBookmark> =
+        withContext(dispatchers.io) {
+            bookmarkDao.getForMediaSync(mediaId).map { it.toDomain() }
+        }
+
+    suspend fun addBookmark(mediaId: String, positionMs: Long, label: String): Long =
+        withContext(dispatchers.io) {
+            bookmarkDao.insert(
+                com.apexmedia.player.core.database.MediaBookmarkEntity(
+                    mediaId = mediaId,
+                    positionMs = positionMs.coerceAtLeast(0L),
+                    label = label.trim().ifBlank { "Bookmark ${FormatUtils.formatDuration(positionMs)}" },
+                    createdAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+
+    suspend fun deleteBookmark(bookmarkId: Long) = withContext(dispatchers.io) {
+        bookmarkDao.deleteById(bookmarkId)
+    }
+
+    fun observeSavedStreams(): Flow<List<com.apexmedia.player.core.model.SavedStream>> =
+        savedStreamDao.observeAll().map { rows -> rows.map { it.toDomain() } }
+
+    suspend fun saveStream(url: String, title: String, category: String = "Stream"): Long =
+        withContext(dispatchers.io) {
+            savedStreamDao.upsert(
+                com.apexmedia.player.core.database.SavedStreamEntity(
+                    url = url.trim(),
+                    title = title.trim().ifBlank { url.substringAfterLast('/').ifBlank { "Live Stream" } },
+                    category = category.trim().ifBlank { "Stream" },
+                    createdAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+
+    suspend fun deleteSavedStream(id: Long) = withContext(dispatchers.io) {
+        savedStreamDao.deleteById(id)
     }
 
     suspend fun addSafRoot(treeUri: Uri, displayName: String): SyncReport = withContext(dispatchers.io) {

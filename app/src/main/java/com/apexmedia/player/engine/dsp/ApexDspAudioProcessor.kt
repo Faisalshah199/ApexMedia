@@ -6,20 +6,25 @@ import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
 import com.apexmedia.player.core.model.DspConfig
 import com.apexmedia.player.core.model.EqBand
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * Real-time Media3 AudioProcessor providing a 10-band biquad Parametric/Graphic EQ,
- * preamp, ReplayGain scaling, stereo balance, smooth crossfade envelope, and soft peak limiter.
- *
- * Uses RBJ Audio EQ Cookbook peaking biquad filters (Direct Form II Transposed) so DSP behavior
- * is consistent across all Android OEMs and deterministically verifiable on PCM buffers.
+ * Real-time Media3 AudioProcessor providing:
+ * - 10-band RBJ biquad Parametric/Graphic EQ
+ * - Preamp & ReplayGain normalization
+ * - MX Player-style 100%–200% Software Volume Boost with soft tanh peak limiting
+ * - Stereo balance & smooth crossfade envelope
+ * - Permission-free real-time 24-band Goertzel PCM spectrum analyzer for live UI visualization
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class ApexDspAudioProcessor : BaseAudioProcessor() {
@@ -48,6 +53,9 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
     private var replayGainLinear: Float = 1.0f
 
     @Volatile
+    private var volumeBoostPercent: Int = 100
+
+    @Volatile
     private var targetCrossfadeGain: Float = 1.0f
 
     private var currentCrossfadeGain: Float = 1.0f
@@ -58,6 +66,15 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
     private var channelStates: Array<Array<BiquadState>> = emptyArray()
     private var configuredSampleRate: Int = 48_000
     private var configuredChannelCount: Int = 2
+
+    // Real-time 24-band PCM spectrum analyzer (no RECORD_AUDIO permission needed!)
+    private val _spectrumBands = MutableStateFlow(FloatArray(SPECTRUM_BAND_COUNT))
+    val spectrumBands: StateFlow<FloatArray> = _spectrumBands.asStateFlow()
+
+    private val monoAnalysisWindow = DoubleArray(ANALYSIS_WINDOW_SIZE)
+    private var monoWindowCursor = 0
+    private val smoothedBands = FloatArray(SPECTRUM_BAND_COUNT)
+    private var lastSpectrumEmitNs = 0L
 
     @Synchronized
     fun updateConfig(newConfig: DspConfig) {
@@ -71,8 +88,29 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
         replayGainLinear = linearGain.coerceIn(0.05f, 4.0f)
     }
 
+    /**
+     * MX Player-style software volume boost: 100% = unity (1.0x), up to 200% = +8 dB (~2.51x)
+     * with soft-clipping protection.
+     */
+    fun setVolumeBoostPercent(percent: Int) {
+        volumeBoostPercent = percent.coerceIn(100, 200)
+    }
+
+    fun getVolumeBoostPercent(): Int = volumeBoostPercent
+
+    fun volumeBoostMultiplier(): Float {
+        if (volumeBoostPercent <= 100) return 1.0f
+        val extraDb = ((volumeBoostPercent - 100) / 100f) * 8.0f
+        return ReplayGainEngine.dbToLinear(extraDb)
+    }
+
     fun setCrossfadeGain(gain: Float) {
         targetCrossfadeGain = gain.coerceIn(0.0f, 1.0f)
+    }
+
+    fun resetSpectrum() {
+        smoothedBands.fill(0f)
+        _spectrumBands.value = FloatArray(SPECTRUM_BAND_COUNT)
     }
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
@@ -93,11 +131,15 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
             }
         }
         currentCrossfadeGain = targetCrossfadeGain
+        monoWindowCursor = 0
+        resetSpectrum()
     }
 
     override fun onReset() {
         channelStates = emptyArray()
         currentCrossfadeGain = 1.0f
+        monoWindowCursor = 0
+        resetSpectrum()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -108,15 +150,24 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
         val activeConfig = config
         val activeCoeffs = coeffs
         val chCount = configuredChannelCount.coerceAtLeast(1)
+        val boostMult = volumeBoostMultiplier()
 
-        val isBypassed = !activeConfig.enabled &&
-            replayGainLinear == 1.0f &&
-            targetCrossfadeGain == 1.0f &&
-            currentCrossfadeGain == 1.0f &&
-            activeConfig.stereoBalance == 0f &&
-            activeConfig.preampDb == 0f
+        val isProcessingNeeded = activeConfig.enabled ||
+            replayGainLinear != 1.0f ||
+            boostMult != 1.0f ||
+            targetCrossfadeGain != 1.0f ||
+            currentCrossfadeGain != 1.0f ||
+            activeConfig.stereoBalance != 0f ||
+            activeConfig.preampDb != 0f
 
-        if (isBypassed) {
+        if (!isProcessingNeeded) {
+            // Still tap mono samples lightly for live visualizer without altering audio bytes
+            val startPos = inputBuffer.position()
+            val frames = remaining / (2 * chCount)
+            for (f in 0 until frames step 2) {
+                val sampleShort = inputBuffer.getShort(startPos + f * chCount * 2)
+                pushAnalysisSample(sampleShort / 32768.0)
+            }
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
             return
@@ -127,7 +178,7 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
         }
 
         val preampLinear = ReplayGainEngine.dbToLinear(activeConfig.preampDb.coerceIn(-12f, 12f))
-        val masterGain = preampLinear * replayGainLinear
+        val masterGain = preampLinear * replayGainLinear * boostMult
         val balance = activeConfig.stereoBalance.coerceIn(-1f, 1f)
         val leftBalGain = if (balance > 0f) 1.0f - balance else 1.0f
         val rightBalGain = if (balance < 0f) 1.0f + balance else 1.0f
@@ -137,6 +188,7 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
 
         for (f in 0 until frames) {
             val envGain = (currentCrossfadeGain + rampStep * f).coerceIn(0f, 1f)
+            var monoAccum = 0.0
             for (ch in 0 until chCount) {
                 val rawShort = inputBuffer.short
                 var sample = rawShort / 32768.0
@@ -162,24 +214,52 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
 
                 sample *= (masterGain * balGain * envGain).toDouble()
 
-                // Soft limiter above 0.95 full-scale to prevent harsh digital clipping
-                val limited = if (sample > 0.95 || sample < -0.95) {
+                // Soft limiter above 0.92 full-scale to keep 200% boost clean and punchy
+                val limited = if (sample > 0.92 || sample < -0.92) {
                     tanh(sample)
                 } else {
                     sample
                 }
+                monoAccum += limited
 
-                val outShort = (limited * 32767.0).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                val outShort = (limited * 32767.0).toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
                 outputBuffer.putShort(outShort)
+            }
+            if ((f and 1) == 0) {
+                pushAnalysisSample(monoAccum / chCount)
             }
         }
 
-        // Copy any trailing partial-frame bytes untouched if present
         while (inputBuffer.hasRemaining()) {
             outputBuffer.put(inputBuffer.get())
         }
         currentCrossfadeGain = targetCrossfadeGain
         outputBuffer.flip()
+    }
+
+    private fun pushAnalysisSample(sample: Double) {
+        monoAnalysisWindow[monoWindowCursor++] = sample
+        if (monoWindowCursor >= ANALYSIS_WINDOW_SIZE) {
+            monoWindowCursor = 0
+            val now = System.nanoTime()
+            if (now - lastSpectrumEmitNs >= 28_000_000L) {
+                lastSpectrumEmitNs = now
+                // Effective sample rate of decimated mono stream is sampleRate / 2
+                val bands = computeSpectrum24(monoAnalysisWindow, (configuredSampleRate / 2).coerceAtLeast(8_000))
+                for (i in 0 until SPECTRUM_BAND_COUNT) {
+                    val prev = smoothedBands[i]
+                    val target = bands[i]
+                    smoothedBands[i] = if (target > prev) {
+                        prev * 0.40f + target * 0.60f
+                    } else {
+                        prev * 0.78f + target * 0.22f
+                    }
+                }
+                _spectrumBands.value = smoothedBands.copyOf()
+            }
+        }
     }
 
     /**
@@ -194,7 +274,7 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
         val activeConfig = config
         val activeCoeffs = coeffs
         val preampLinear = ReplayGainEngine.dbToLinear(activeConfig.preampDb.coerceIn(-12f, 12f))
-        val masterGain = preampLinear * replayGainLinear * targetCrossfadeGain
+        val masterGain = preampLinear * replayGainLinear * volumeBoostMultiplier() * targetCrossfadeGain
         val balance = activeConfig.stereoBalance.coerceIn(-1f, 1f)
         val leftBalGain = if (balance > 0f) 1.0f - balance else 1.0f
         val rightBalGain = if (balance < 0f) 1.0f + balance else 1.0f
@@ -222,7 +302,7 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
                     else -> 1.0f
                 }
                 sample *= (masterGain * balGain).toDouble()
-                val limited = if (sample > 0.95 || sample < -0.95) tanh(sample) else sample
+                val limited = if (sample > 0.92 || sample < -0.92) tanh(sample) else sample
                 samples[idx] = (limited * 32767.0).toInt()
                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                     .toShort()
@@ -269,5 +349,49 @@ class ApexDspAudioProcessor : BaseAudioProcessor() {
             a1 = a1 / a0,
             a2 = a2 / a0
         )
+    }
+
+    companion object {
+        const val SPECTRUM_BAND_COUNT = 24
+        private const val ANALYSIS_WINDOW_SIZE = 256
+
+        // Log-spaced center frequencies from 50 Hz to 10 kHz for musical spectrum bars
+        val SPECTRUM_CENTER_FREQS_HZ: DoubleArray = DoubleArray(SPECTRUM_BAND_COUNT) { idx ->
+            val minF = 50.0
+            val maxF = 10_000.0
+            minF * (maxF / minF).pow(idx.toDouble() / (SPECTRUM_BAND_COUNT - 1).toDouble())
+        }
+
+        /**
+         * Pure Goertzel 24-band spectral magnitude estimator with Hann windowing.
+         * Returns normalized magnitudes in [0f, 1f].
+         */
+        fun computeSpectrum24(window: DoubleArray, effectiveSampleRate: Int): FloatArray {
+            val n = window.size
+            if (n == 0 || effectiveSampleRate <= 0) return FloatArray(SPECTRUM_BAND_COUNT)
+            val nyquist = effectiveSampleRate * 0.48
+            val out = FloatArray(SPECTRUM_BAND_COUNT)
+
+            for (b in 0 until SPECTRUM_BAND_COUNT) {
+                val freq = SPECTRUM_CENTER_FREQS_HZ[b].coerceAtMost(nyquist)
+                val omega = 2.0 * PI * freq / effectiveSampleRate.toDouble()
+                val coeff = 2.0 * cos(omega)
+                var s0 = 0.0
+                var s1 = 0.0
+                var s2 = 0.0
+                for (i in 0 until n) {
+                    val hann = 0.5 * (1.0 - cos(2.0 * PI * i / (n - 1)))
+                    s0 = (window[i] * hann) + coeff * s1 - s2
+                    s2 = s1
+                    s1 = s0
+                }
+                val power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).coerceAtLeast(0.0)
+                val magnitude = sqrt(power) / (n * 0.25)
+                // Logarithmic perceptual scaling
+                val dbScaled = (ln(1.0 + magnitude * 14.0) / ln(15.0)).toFloat()
+                out[b] = dbScaled.coerceIn(0f, 1f)
+            }
+            return out
+        }
     }
 }

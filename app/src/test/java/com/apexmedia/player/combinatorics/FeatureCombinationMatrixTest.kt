@@ -133,6 +133,8 @@ class FeatureCombinationMatrixTest {
             historyDao = db.historyDao(),
             playlistDao = db.playlistDao(),
             safRootDao = db.safRootDao(),
+            bookmarkDao = db.bookmarkDao(),
+            savedStreamDao = db.savedStreamDao(),
             scanner = scanner,
             fileOps = fileOps,
             dispatchers = dispatchers

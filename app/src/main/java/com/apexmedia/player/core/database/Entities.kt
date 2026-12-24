@@ -129,6 +129,46 @@ data class SafRootEntity(
     val lastScannedAtMs: Long = 0L
 )
 
+@Entity(
+    tableName = "media_bookmarks",
+    indices = [Index(value = ["mediaId", "positionMs"])]
+)
+data class MediaBookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val mediaId: String,
+    val positionMs: Long,
+    val label: String,
+    val createdAtMs: Long
+)
+
+@Entity(
+    tableName = "saved_streams",
+    indices = [Index(value = ["url"], unique = true)]
+)
+data class SavedStreamEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val url: String,
+    val title: String,
+    val category: String,
+    val createdAtMs: Long
+)
+
+fun MediaBookmarkEntity.toDomain() = com.apexmedia.player.core.model.MediaBookmark(
+    id = id,
+    mediaId = mediaId,
+    positionMs = positionMs,
+    label = label,
+    createdAtMs = createdAtMs
+)
+
+fun SavedStreamEntity.toDomain() = com.apexmedia.player.core.model.SavedStream(
+    id = id,
+    url = url,
+    title = title,
+    category = category,
+    createdAtMs = createdAtMs
+)
+
 data class IndexedFileSignature(
     val id: String,
     val dateModifiedSec: Long,

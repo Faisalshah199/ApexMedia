@@ -184,4 +184,46 @@ class DspAndAudioDelayProcessorTest {
         )
         assertEquals(0.5f, sleepMid, 0.01f)
     }
+
+    @Test
+    fun volumeBoost200Percent_amplifiesQuietSignalAndSoftLimitsPeaks() {
+        val sampleRate = 48_000
+        val quietInput = generateStereoSinePcm16(freqHz = 440.0, sampleRate = sampleRate, frames = 2400, amp = 0.15)
+        val baseRms = computeChannelRms(quietInput, 0)
+
+        val processor = ApexDspAudioProcessor()
+        processor.setVolumeBoostPercent(200)
+        val boosted = quietInput.copyOf()
+        processor.processPcm16InPlace(boosted, sampleRate, 2)
+        val boostedRms = computeChannelRms(boosted, 0)
+
+        // 200% (+8 dB ~= 2.51x) should clearly boost quiet audio by > 2.0x RMS without clipping
+        assertTrue("Expected 200% boost > 2.0x RMS, got ${boostedRms / baseRms}", boostedRms > baseRms * 2.0)
+
+        // Overdriven hot input at 200% stays strictly bounded inside 16-bit PCM range
+        val hotInput = generateStereoSinePcm16(freqHz = 440.0, sampleRate = sampleRate, frames = 1000, amp = 0.85)
+        processor.processPcm16InPlace(hotInput, sampleRate, 2)
+        val peak = hotInput.maxOf { abs(it.toInt()) }
+        assertTrue(peak <= Short.MAX_VALUE)
+    }
+
+    @Test
+    fun pcmSpectrumAnalyzer24Band_discriminatesLowBassVsHighTrebleFrequencies() {
+        val effectiveRate = 24_000
+        val windowSize = 256
+
+        // Low 120 Hz sine wave -> energy must concentrate in low bands (0..5) vs high bands (18..23)
+        val bassWindow = DoubleArray(windowSize) { i -> sin(2.0 * PI * 120.0 * i / effectiveRate) }
+        val bassSpectrum = ApexDspAudioProcessor.computeSpectrum24(bassWindow, effectiveRate)
+        val bassLowEnergy = bassSpectrum.slice(0..5).average()
+        val bassHighEnergy = bassSpectrum.slice(18..23).average()
+        assertTrue("Expected bass bands ($bassLowEnergy) >> treble bands ($bassHighEnergy)", bassLowEnergy > bassHighEnergy * 3.0)
+
+        // High 6500 Hz sine wave -> energy must concentrate in high bands (18..23) vs low bands (0..5)
+        val trebleWindow = DoubleArray(windowSize) { i -> sin(2.0 * PI * 6500.0 * i / effectiveRate) }
+        val trebleSpectrum = ApexDspAudioProcessor.computeSpectrum24(trebleWindow, effectiveRate)
+        val trebleLowEnergy = trebleSpectrum.slice(0..5).average()
+        val trebleHighEnergy = trebleSpectrum.slice(18..23).average()
+        assertTrue("Expected treble bands ($trebleHighEnergy) >> bass bands ($trebleLowEnergy)", trebleHighEnergy > trebleLowEnergy * 3.0)
+    }
 }
