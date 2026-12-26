@@ -68,14 +68,8 @@ class IncrementalIndexerAndRoomTest {
         ).allowMainThreadQueries().build()
 
         fakeScanner = FakeScanner()
-        repository = MediaLibraryRepository(
-            mediaDao = database.mediaDao(),
-            trackPreferencesDao = database.trackPreferencesDao(),
-            historyDao = database.historyDao(),
-            playlistDao = database.playlistDao(),
-            safRootDao = database.safRootDao(),
-            bookmarkDao = database.bookmarkDao(),
-            savedStreamDao = database.savedStreamDao(),
+        repository = com.apexmedia.player.createTestRepository(
+            db = database,
             scanner = fakeScanner,
             fileOps = FakeFileOps(),
             dispatchers = immediateDispatchers

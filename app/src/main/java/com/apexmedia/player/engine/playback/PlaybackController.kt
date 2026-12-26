@@ -14,6 +14,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
@@ -33,12 +34,14 @@ import com.apexmedia.player.core.model.AudioTrackInfo
 import com.apexmedia.player.core.model.DecoderMode
 import com.apexmedia.player.core.model.DspConfig
 import com.apexmedia.player.core.model.EqPreset
+import com.apexmedia.player.core.model.MediaChapter
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
 import com.apexmedia.player.core.model.OrientationMode
 import com.apexmedia.player.core.model.PlaybackMode
 import com.apexmedia.player.core.model.RepeatMode
 import com.apexmedia.player.core.model.ReplayGainMode
+import com.apexmedia.player.core.model.SeriesSkipRule
 import com.apexmedia.player.core.model.SleepTimerState
 import com.apexmedia.player.core.model.SubtitleEncoding
 import com.apexmedia.player.core.model.SubtitleStyle
@@ -52,6 +55,7 @@ import com.apexmedia.player.engine.dsp.PlatformAudioEffectsController
 import com.apexmedia.player.engine.dsp.ReplayGainEngine
 import com.apexmedia.player.engine.dsp.ReplayGainInfo
 import com.apexmedia.player.engine.subtitle.SubtitleParserEngine
+import com.apexmedia.player.feature.widget.ApexMediaWidgetProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -86,7 +90,8 @@ class SwapSafeForwardingPlayer(initialPlayer: Player) : ForwardingPlayer(initial
 
 /**
  * Unified single-source-of-truth PlaybackController backing Video, Audio, PiP, Background Audio,
- * DSP, Subtitles, Audio Focus, Bluetooth/Wired routing, and MediaSessionService without races.
+ * DSP, Dual Subtitles, Chapters, Hardware Audio Offload, Per-Device Auto-DSP, Series Up-Next,
+ * Audio Focus, Bluetooth/Wired routing, AppWidget push, and MediaSessionService without races.
  */
 @Singleton
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -96,6 +101,7 @@ class PlaybackController @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val metadataExtractor: MediaMetadataExtractor,
     private val platformAudioEffects: PlatformAudioEffectsController,
+    private val clipExporter: MediaClipExporter,
     private val dispatchers: DispatcherProvider
 ) {
 
@@ -124,14 +130,24 @@ class PlaybackController @Inject constructor(
     private var offlineOnlyMode: Boolean = false
     private var autoResumeVideos: Boolean = true
     private var gaplessPlayback: Boolean = true
+    private var hardwareAudioOffloadSetting: Boolean = true
+    private var lowBatteryGuardSetting: Boolean = true
+    private var audiobookAutoModeSetting: Boolean = true
+    private var visualizerVisible: Boolean = true
     private var lastProgressSaveAtMs: Long = 0L
     private var speedBeforeHoldBoost: Float? = null
+    private var introAutoSkippedMediaId: String? = null
+    private var upNextDismissedMediaId: String? = null
+    private var upNextTriggerAccumMs: Long = 0L
 
     private val tickerRunnable = object : Runnable {
         override fun run() {
             if (!tickerRunning) return
-            onPlaybackTick()
-            mainHandler.postDelayed(this, 100L)
+            val intervalMs = if (_state.value.isLowBatteryMode) 250L else 100L
+            onPlaybackTick(intervalMs)
+            if (tickerRunning) {
+                mainHandler.postDelayed(this, intervalMs)
+            }
         }
     }
 
@@ -148,9 +164,14 @@ class PlaybackController @Inject constructor(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
-            if (!isPlaying) {
+            if (isPlaying) {
+                startTicker()
+            } else {
+                stopTicker()
                 persistCurrentProgress(incrementPlayCount = false)
             }
+            refreshBatteryAndSpectrumState()
+            pushWidgetUpdate()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -162,7 +183,9 @@ class PlaybackController @Inject constructor(
                 platformAudioEffects.attachToAudioSession(player.audioSessionId)
                 refreshTracks(player.currentTracks)
                 applyReplayGainForCurrentItem()
+                applyHardwareOffloadPolicy()
             } else if (playbackState == Player.STATE_ENDED) {
+                stopTicker()
                 val current = _state.value.currentItem
                 if (current != null) {
                     scope.launch {
@@ -177,7 +200,12 @@ class PlaybackController @Inject constructor(
                 if (_state.value.sleepTimer.isActive && _state.value.sleepTimer.stopAtEndOfTrack) {
                     cancelSleepTimer()
                     pause()
+                } else if (_state.value.upNextCandidate != null && upNextDismissedMediaId != current?.id) {
+                    playUpNextNow()
                 }
+                pushWidgetUpdate()
+            } else if (playbackState == Player.STATE_IDLE) {
+                stopTicker()
             }
         }
 
@@ -192,6 +220,9 @@ class PlaybackController @Inject constructor(
                     cancelSleepTimer()
                 }
                 val item = queue[newIdx]
+                introAutoSkippedMediaId = null
+                upNextDismissedMediaId = null
+                upNextTriggerAccumMs = 0L
                 _state.update {
                     it.copy(
                         currentIndex = newIdx,
@@ -200,6 +231,12 @@ class PlaybackController @Inject constructor(
                         abLoop = it.abLoop.clear(),
                         externalSubtitles = null,
                         activeSubtitleCues = emptyList(),
+                        secondarySubtitles = null,
+                        secondarySubtitleTrackId = null,
+                        activeSecondarySubtitleCues = emptyList(),
+                        chapters = emptyList(),
+                        upNextCandidate = null,
+                        upNextCountdownSec = null,
                         lyrics = null
                     )
                 }
@@ -207,6 +244,7 @@ class PlaybackController @Inject constructor(
                     loadPreferencesAndSidecarsFor(item)
                     repository.recordPlaybackProgress(item, 0L, item.durationMs, incrementPlayCount = true)
                 }
+                pushWidgetUpdate()
             }
         }
 
@@ -246,6 +284,7 @@ class PlaybackController @Inject constructor(
                     setDecoderMode(DecoderMode.SOFTWARE)
                 }
             } else {
+                stopTicker()
                 _state.update {
                     it.copy(
                         isPlaying = false,
@@ -258,13 +297,19 @@ class PlaybackController @Inject constructor(
     }
 
     init {
+        // Zero-idle architecture: ticker stays completely stopped until playback starts!
+        dspAudioProcessor.setSpectrumEnabled(false)
         scope.launch {
             settingsRepository.settings.collect { settings ->
                 offlineOnlyMode = settings.offlineOnlyMode
                 autoResumeVideos = settings.autoResumeVideos
                 gaplessPlayback = settings.gaplessPlayback
+                hardwareAudioOffloadSetting = settings.hardwareAudioOffload
+                lowBatteryGuardSetting = settings.lowBatteryGuard
+                audiobookAutoModeSetting = settings.audiobookAutoMode
                 dspAudioProcessor.updateConfig(settings.dspConfig)
                 platformAudioEffects.applyConfig(settings.dspConfig)
+                exoPlayer?.skipSilenceEnabled = settings.dspConfig.skipSilence
                 _state.update { current ->
                     current.copy(
                         resumeOnConnectEnabled = settings.resumeOnConnect,
@@ -273,9 +318,11 @@ class PlaybackController @Inject constructor(
                         decoderMode = if (current.queue.isEmpty()) settings.defaultDecoderMode else current.decoderMode
                     )
                 }
+                applyPlaybackParameters()
+                applyHardwareOffloadPolicy()
+                refreshBatteryAndSpectrumState()
             }
         }
-        startTicker()
     }
 
     fun getOrCreateSessionPlayer(): Player {
@@ -374,16 +421,23 @@ class PlaybackController @Inject constructor(
         requestAudioFocus()
 
         player.setMediaItems(media3Items, safeIndex, resumeMs)
-        player.playbackParameters = PlaybackParameters(
-            prefs.playbackSpeed,
-            if (prefs.pitchCorrection) 1.0f else prefs.playbackSpeed
+        player.skipSilenceEnabled = settings.dspConfig.skipSilence
+        val effectivePitch = computeEffectivePitch(
+            speed = prefs.playbackSpeed,
+            pitchCorrection = prefs.pitchCorrection,
+            semitones = settings.dspConfig.pitchSemitones
         )
+        player.playbackParameters = PlaybackParameters(prefs.playbackSpeed, effectivePitch)
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
             .build()
         player.prepare()
         player.play()
+
+        introAutoSkippedMediaId = null
+        upNextDismissedMediaId = null
+        upNextTriggerAccumMs = 0L
 
         _state.update {
             it.copy(
@@ -400,12 +454,21 @@ class PlaybackController @Inject constructor(
                 aspectRatioMode = prefs.aspectRatioMode,
                 audioDelayByTrackMs = prefs.audioDelayByTrackMs,
                 subtitleDelayMs = prefs.subtitleDelayMs,
+                secondarySubtitles = null,
+                secondarySubtitleTrackId = null,
+                activeSecondarySubtitleCues = emptyList(),
+                chapters = emptyList(),
+                upNextCandidate = null,
+                upNextCountdownSec = null,
                 abLoop = it.abLoop.clear(),
                 isShuffleEnabled = false
             )
         }
 
+        startTicker()
         loadPreferencesAndSidecarsFor(targetItem)
+        applyHardwareOffloadPolicy()
+        pushWidgetUpdate()
         repository.recordPlaybackProgress(targetItem, resumeMs, targetItem.durationMs, incrementPlayCount = true)
     }
 
@@ -423,11 +486,17 @@ class PlaybackController @Inject constructor(
         requestAudioFocus()
         player.play()
         _state.update { it.copy(isPlaying = true, wasPlayingBeforeTransientFocusLoss = false) }
+        startTicker()
+        refreshBatteryAndSpectrumState()
+        pushWidgetUpdate()
     }
 
     fun pause() {
         exoPlayer?.pause()
+        stopTicker()
         _state.update { it.copy(isPlaying = false, wasPlayingBeforeTransientFocusLoss = false) }
+        refreshBatteryAndSpectrumState()
+        pushWidgetUpdate()
         persistCurrentProgress(incrementPlayCount = false)
     }
 
@@ -444,7 +513,14 @@ class PlaybackController @Inject constructor(
             val cues = current.externalSubtitles?.let {
                 SubtitleParserEngine.findActiveCues(it.cues, clamped, current.subtitleDelayMs)
             } ?: emptyList()
-            current.copy(positionMs = clamped, activeSubtitleCues = cues)
+            val secCues = current.secondarySubtitles?.let {
+                SubtitleParserEngine.findActiveCues(it.cues, clamped, current.secondarySubtitleDelayMs)
+            } ?: emptyList()
+            current.copy(
+                positionMs = clamped,
+                activeSubtitleCues = cues,
+                activeSecondarySubtitleCues = secCues
+            )
         }
     }
 
@@ -581,9 +657,9 @@ class PlaybackController @Inject constructor(
 
     fun setPlaybackSpeed(speed: Float, pitchCorrection: Boolean = _state.value.pitchCorrection) {
         val clamped = speed.coerceIn(0.25f, 4.0f)
-        val pitch = if (pitchCorrection) 1.0f else clamped
-        exoPlayer?.playbackParameters = PlaybackParameters(clamped, pitch)
         _state.update { it.copy(playbackSpeed = clamped, pitchCorrection = pitchCorrection) }
+        applyPlaybackParameters()
+        applyHardwareOffloadPolicy()
         persistCurrentTrackPreference { it.copy(playbackSpeed = clamped, pitchCorrection = pitchCorrection) }
     }
 
@@ -592,36 +668,118 @@ class PlaybackController @Inject constructor(
     }
 
     /**
-     * Hold-anywhere temporary 2.0x speed boost (MX / MPV / YouTube gesture).
-     * Snaps cleanly back to previous playback speed on release.
+     * Hold-anywhere temporary speed boost (MX / MPV / YouTube gesture).
+     * Supports custom user-configured speed (1.5x..3.0x) and snaps cleanly back on release.
      */
-    fun setHoldSpeedBoost(active: Boolean) {
+    fun setHoldSpeedBoost(active: Boolean, customSpeed: Float = 2.0f) {
         if (active) {
             if (_state.value.isHoldSpeedBoostActive) return
             val original = _state.value.playbackSpeed
             speedBeforeHoldBoost = original
-            val boosted = maxOf(2.0f, (original * 1.5f)).coerceAtMost(4.0f)
-            val pitch = if (_state.value.pitchCorrection) 1.0f else boosted
-            exoPlayer?.playbackParameters = PlaybackParameters(boosted, pitch)
+            val boosted = maxOf(customSpeed.coerceIn(1.25f, 4.0f), (original * 1.5f)).coerceAtMost(4.0f)
             _state.update { it.copy(playbackSpeed = boosted, isHoldSpeedBoostActive = true) }
+            applyPlaybackParameters()
         } else {
             if (!_state.value.isHoldSpeedBoostActive) return
             val restored = (speedBeforeHoldBoost ?: 1.0f).coerceIn(0.25f, 4.0f)
             speedBeforeHoldBoost = null
-            val pitch = if (_state.value.pitchCorrection) 1.0f else restored
-            exoPlayer?.playbackParameters = PlaybackParameters(restored, pitch)
             _state.update { it.copy(playbackSpeed = restored, isHoldSpeedBoostActive = false) }
+            applyPlaybackParameters()
         }
     }
 
-    fun skipIntro(seconds: Int = 85) {
+    fun skipIntro(seconds: Int = _state.value.activeSeriesSkipRule?.introSkipSec ?: 85) {
         seekBy(seconds.coerceIn(5, 300) * 1000L)
+    }
+
+    fun saveSeriesSkipRuleForCurrent(introSkipSec: Int, outroSkipSec: Int, autoSkipEnabled: Boolean) {
+        val item = _state.value.currentItem ?: return
+        val key = SeriesGrouper.folderRuleKeyFor(item)
+        val rule = SeriesSkipRule(
+            folderKey = key,
+            introSkipSec = introSkipSec.coerceIn(5, 300),
+            outroSkipSec = outroSkipSec.coerceIn(0, 300),
+            autoSkipEnabled = autoSkipEnabled
+        )
+        _state.update { it.copy(activeSeriesSkipRule = rule) }
+        scope.launch { repository.saveSeriesSkipRule(rule) }
+    }
+
+    fun playUpNextNow() {
+        val candidate = _state.value.upNextCandidate ?: return
+        val nextInQueue = _state.value.queue.indexOfFirst { it.id == candidate.id }
+        if (nextInQueue >= 0) {
+            playQueueIndex(nextInQueue)
+        } else {
+            scope.launch { playSingle(candidate) }
+        }
+    }
+
+    fun dismissUpNext() {
+        upNextDismissedMediaId = _state.value.currentItem?.id
+        _state.update { it.copy(upNextCountdownSec = null) }
+    }
+
+    // Embedded MP4/MKV Chapter Navigation
+    fun jumpToChapter(chapter: MediaChapter) {
+        seekTo(chapter.startMs)
+    }
+
+    fun skipNextChapter() {
+        val chapters = _state.value.chapters
+        if (chapters.isEmpty()) return
+        val pos = _state.value.positionMs
+        val next = chapters.firstOrNull { it.startMs > pos + 500L } ?: return
+        seekTo(next.startMs)
+    }
+
+    fun skipPreviousChapter() {
+        val chapters = _state.value.chapters
+        if (chapters.isEmpty()) return
+        val pos = _state.value.positionMs
+        val prev = chapters.lastOrNull { it.startMs < pos - 2_000L } ?: chapters.first()
+        seekTo(prev.startMs)
+    }
+
+    // Audiobook / Podcast Mode
+    fun setAudiobookMode(enabled: Boolean) {
+        _state.update { it.copy(isAudiobookMode = enabled) }
+    }
+
+    fun toggleAudiobookMode() {
+        setAudiobookMode(!_state.value.isAudiobookMode)
+    }
+
+    // Battery & Visualizer Power-Saving Guards
+    fun setLowBatteryMode(lowBattery: Boolean) {
+        val effective = lowBattery && lowBatteryGuardSetting
+        if (_state.value.isLowBatteryMode != effective) {
+            _state.update { it.copy(isLowBatteryMode = effective) }
+            refreshBatteryAndSpectrumState()
+        }
+    }
+
+    fun setVisualizerVisible(visible: Boolean) {
+        visualizerVisible = visible
+        refreshBatteryAndSpectrumState()
+    }
+
+    // Lossless A-B Loop Clip / Audio Export
+    suspend fun exportActiveAbClip(audioOnly: Boolean = false): ClipExportResult {
+        val snap = _state.value
+        val item = snap.currentItem
+            ?: return ClipExportResult(false, errorMessage = "No active media to export.")
+        val startMs = snap.abLoop.pointAMs ?: 0L
+        val endMs = snap.abLoop.pointBMs
+            ?: return ClipExportResult(false, errorMessage = "Set both A and B loop points before exporting.")
+        return clipExporter.exportAbClip(item, startMs, endMs, audioOnly = audioOnly)
     }
 
     fun setVolumeBoostPercent(percent: Int) {
         val clamped = percent.coerceIn(100, 200)
         dspAudioProcessor.setVolumeBoostPercent(clamped)
         _state.update { it.copy(volumeBoostPercent = clamped) }
+        applyHardwareOffloadPolicy()
     }
 
     fun updateVideoTransform(transform: com.apexmedia.player.core.model.VideoTransformState) {
@@ -940,7 +1098,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun setSubtitleDelayMs(delayMs: Long) {
-        val clamped = delayMs.coerceIn(-10_000L, 10_000L)
+        val clamped = delayMs.coerceIn(-60_000L, 60_000L)
         _state.update { current ->
             val cues = current.externalSubtitles?.let {
                 SubtitleParserEngine.findActiveCues(it.cues, current.positionMs, clamped)
@@ -948,6 +1106,73 @@ class PlaybackController @Inject constructor(
             current.copy(subtitleDelayMs = clamped, activeSubtitleCues = cues)
         }
         persistCurrentTrackPreference { it.copy(subtitleDelayMs = clamped) }
+    }
+
+    /**
+     * One-Tap Subtitle Auto-Sync: shifts primary subtitle delay so [cueIndex] aligns
+     * with the exact current playback timestamp.
+     */
+    fun autoSyncSubtitleToCue(cueIndex: Int): Long? {
+        val parsed = _state.value.externalSubtitles ?: return null
+        val computedDelay = SubtitleParserEngine.computeAutoSyncDelayMs(
+            cues = parsed.cues,
+            currentPlaybackPositionMs = _state.value.positionMs,
+            cueIndex = cueIndex
+        ) ?: return null
+        setSubtitleDelayMs(computedDelay)
+        return computedDelay
+    }
+
+    /**
+     * Dual Subtitles: loads a second external subtitle track (.srt/.ass/.vtt) rendered
+     * simultaneously at the top of the video viewport for language learning or bilingual viewing.
+     */
+    suspend fun loadSecondaryExternalSubtitle(
+        uri: Uri,
+        label: String = uri.lastPathSegment ?: "Secondary Subtitle",
+        encoding: SubtitleEncoding = _state.value.subtitleStyle.encoding
+    ) = withContext(dispatchers.io) {
+        val bytes = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: return@withContext
+
+        val parsed = SubtitleParserEngine.parse(bytes, filename = label, encoding = encoding)
+        val secId = "ext2_${uri.toString().hashCode()}"
+        withContext(dispatchers.main) {
+            _state.update { current ->
+                val activeSec = SubtitleParserEngine.findActiveCues(
+                    parsed.cues,
+                    current.positionMs,
+                    current.secondarySubtitleDelayMs
+                )
+                current.copy(
+                    secondarySubtitles = parsed,
+                    secondarySubtitleTrackId = secId,
+                    activeSecondarySubtitleCues = activeSec
+                )
+            }
+        }
+    }
+
+    fun clearSecondarySubtitle() {
+        _state.update {
+            it.copy(
+                secondarySubtitles = null,
+                secondarySubtitleTrackId = null,
+                secondarySubtitleDelayMs = 0L,
+                activeSecondarySubtitleCues = emptyList()
+            )
+        }
+    }
+
+    fun setSecondarySubtitleDelayMs(delayMs: Long) {
+        val clamped = delayMs.coerceIn(-60_000L, 60_000L)
+        _state.update { current ->
+            val secCues = current.secondarySubtitles?.let {
+                SubtitleParserEngine.findActiveCues(it.cues, current.positionMs, clamped)
+            } ?: emptyList()
+            current.copy(secondarySubtitleDelayMs = clamped, activeSecondarySubtitleCues = secCues)
+        }
     }
 
     fun updateSubtitleStyle(style: SubtitleStyle) {
@@ -965,12 +1190,15 @@ class PlaybackController @Inject constructor(
         }
     }
 
-    // DSP / Equalizer / Crossfade / Sleep Timer
+    // DSP / Parametric Equalizer / DRC / Crossfeed / Skip Silence / Pitch Shifter / Sleep Timer
     fun updateDspConfig(config: DspConfig) {
         dspAudioProcessor.updateConfig(config)
         platformAudioEffects.applyConfig(config)
+        exoPlayer?.skipSilenceEnabled = config.skipSilence
         _state.update { it.copy(dspConfig = config) }
+        applyPlaybackParameters()
         applyReplayGainForCurrentItem()
+        applyHardwareOffloadPolicy()
         scope.launch { settingsRepository.updateDspConfig(config) }
     }
 
@@ -982,8 +1210,45 @@ class PlaybackController @Inject constructor(
         updateDspConfig(_state.value.dspConfig.withBandGain(bandIndex, gainDb))
     }
 
+    fun updateEqBandQFactor(bandIndex: Int, qFactor: Float) {
+        updateDspConfig(_state.value.dspConfig.withBandQFactor(bandIndex, qFactor))
+    }
+
+    fun setDrcNightMode(enabled: Boolean) {
+        updateDspConfig(_state.value.dspConfig.copy(drcNightMode = enabled))
+    }
+
+    fun setHeadphoneCrossfeed(enabled: Boolean) {
+        updateDspConfig(_state.value.dspConfig.copy(headphoneCrossfeed = enabled))
+    }
+
+    fun setSkipSilence(enabled: Boolean) {
+        updateDspConfig(_state.value.dspConfig.copy(skipSilence = enabled))
+    }
+
+    fun setPitchSemitones(semitones: Float) {
+        val clamped = semitones.coerceIn(-12f, 12f)
+        updateDspConfig(_state.value.dspConfig.copy(pitchSemitones = clamped))
+    }
+
     fun setReplayGainMode(mode: ReplayGainMode) {
         updateDspConfig(_state.value.dspConfig.copy(replayGainMode = mode))
+    }
+
+    // Per-Device Auto-Switching DSP Profiles
+    fun saveCurrentDspForOutputRoute(route: AudioOutputRoute = _state.value.outputRoute) {
+        val cfg = _state.value.dspConfig
+        _state.update { it.copy(activeDeviceProfileLabel = route.name) }
+        scope.launch { repository.saveDeviceDspProfile(route, cfg) }
+    }
+
+    fun clearDspProfileForOutputRoute(route: AudioOutputRoute) {
+        scope.launch {
+            repository.deleteDeviceDspProfile(route)
+            if (_state.value.outputRoute == route) {
+                _state.update { it.copy(activeDeviceProfileLabel = null) }
+            }
+        }
     }
 
     fun startSleepTimer(durationMinutes: Int, stopAtEndOfTrack: Boolean = false) {
@@ -1012,15 +1277,23 @@ class PlaybackController @Inject constructor(
         exoPlayer?.volume = after.focusDuckMultiplier
         if (before.isPlaying && !after.isPlaying) {
             exoPlayer?.pause()
+            stopTicker()
         } else if (!before.isPlaying && after.isPlaying) {
             exoPlayer?.play()
+            startTicker()
         }
+        refreshBatteryAndSpectrumState()
+        pushWidgetUpdate()
     }
 
     fun handleBecomingNoisy() {
         val after = AudioFocusAndRoutingPolicy.onBecomingNoisy(_state.value)
         _state.value = after
         exoPlayer?.pause()
+        stopTicker()
+        refreshBatteryAndSpectrumState()
+        pushWidgetUpdate()
+        applyDeviceDspProfileForRoute(AudioOutputRoute.SPEAKER)
     }
 
     fun handleOutputRouteConnected(route: AudioOutputRoute) {
@@ -1030,6 +1303,53 @@ class PlaybackController @Inject constructor(
         if (!before.isPlaying && after.isPlaying) {
             requestAudioFocus()
             exoPlayer?.play()
+            startTicker()
+        }
+        refreshBatteryAndSpectrumState()
+        pushWidgetUpdate()
+        applyDeviceDspProfileForRoute(route)
+    }
+
+    private fun applyDeviceDspProfileForRoute(route: AudioOutputRoute) {
+        scope.launch {
+            val savedProfile = repository.getDeviceDspProfile(route)
+            if (savedProfile != null) {
+                dspAudioProcessor.updateConfig(savedProfile.dspConfig)
+                platformAudioEffects.applyConfig(savedProfile.dspConfig)
+                exoPlayer?.skipSilenceEnabled = savedProfile.dspConfig.skipSilence
+                _state.update {
+                    it.copy(
+                        dspConfig = savedProfile.dspConfig,
+                        activeDeviceProfileLabel = route.name
+                    )
+                }
+                applyPlaybackParameters()
+                applyReplayGainForCurrentItem()
+                applyHardwareOffloadPolicy()
+            } else {
+                _state.update { it.copy(activeDeviceProfileLabel = null) }
+            }
+        }
+    }
+
+    /**
+     * Reloads active track metadata & lyrics after offline tag/cover/lyrics editing.
+     */
+    fun refreshCurrentItemMetadata(mediaId: String) {
+        scope.launch {
+            val updated = repository.getMediaById(mediaId) ?: return@launch
+            metadataExtractor.invalidateMediaCache(mediaId)
+            val refreshedLyrics = if (updated.mediaType == MediaType.AUDIO) {
+                metadataExtractor.loadLyricsForMedia(updated)
+            } else _state.value.lyrics
+            _state.update { current ->
+                val newQueue = current.queue.map { if (it.id == mediaId) updated else it }
+                current.copy(
+                    queue = newQueue,
+                    lyrics = if (current.currentItem?.id == mediaId) refreshedLyrics else current.lyrics
+                )
+            }
+            pushWidgetUpdate()
         }
     }
 
@@ -1060,10 +1380,16 @@ class PlaybackController @Inject constructor(
         if (tickerRunning) return
         tickerRunning = true
         mainHandler.removeCallbacks(tickerRunnable)
-        mainHandler.postDelayed(tickerRunnable, 100L)
+        val delayMs = if (_state.value.isLowBatteryMode) 250L else 100L
+        mainHandler.postDelayed(tickerRunnable, delayMs)
     }
 
-    private fun onPlaybackTick() {
+    private fun stopTicker() {
+        tickerRunning = false
+        mainHandler.removeCallbacks(tickerRunnable)
+    }
+
+    private fun onPlaybackTick(intervalMs: Long) {
         val player = exoPlayer ?: return
         val current = _state.value
         val pos = player.currentPosition.coerceAtLeast(0L)
@@ -1076,15 +1402,67 @@ class PlaybackController @Inject constructor(
             player.seekTo(loopStart)
         }
 
-        // External subtitle cues lookup
+        // Per-Series Auto-Skip Intro (fires at most once per episode near opening)
+        val item = current.currentItem
+        val skipRule = current.activeSeriesSkipRule
+        if (current.isPlaying &&
+            item != null &&
+            item.mediaType == MediaType.VIDEO &&
+            skipRule != null &&
+            skipRule.autoSkipEnabled &&
+            skipRule.introSkipSec > 0 &&
+            introAutoSkippedMediaId != item.id &&
+            pos in 1_000L..8_000L
+        ) {
+            introAutoSkippedMediaId = item.id
+            val target = (pos + skipRule.introSkipSec * 1000L).coerceAtMost((dur - 1000L).coerceAtLeast(pos))
+            player.seekTo(target)
+        }
+
+        // Up-Next 5-second countdown near end of video (or at configured outro skip mark)
+        var countdownSec: Int? = current.upNextCountdownSec
+        val candidate = current.upNextCandidate
+        if (current.isPlaying &&
+            item != null &&
+            item.mediaType == MediaType.VIDEO &&
+            candidate != null &&
+            !current.abLoop.isActive &&
+            upNextDismissedMediaId != item.id &&
+            dur > 20_000L
+        ) {
+            val outroWindowMs = ((skipRule?.outroSkipSec ?: 0) * 1000L).coerceAtLeast(5_000L)
+            val remainingMs = (dur - pos).coerceAtLeast(0L)
+            if (remainingMs in 1L..outroWindowMs) {
+                upNextTriggerAccumMs += intervalMs
+                val secsLeft = ((5_000L - upNextTriggerAccumMs).coerceAtLeast(0L) / 1000L).toInt()
+                countdownSec = secsLeft
+                if (upNextTriggerAccumMs >= 5_000L) {
+                    upNextTriggerAccumMs = 0L
+                    playUpNextNow()
+                    return
+                }
+            } else {
+                upNextTriggerAccumMs = 0L
+                countdownSec = null
+            }
+        } else {
+            upNextTriggerAccumMs = 0L
+            countdownSec = null
+        }
+
+        // Primary & Secondary External Subtitle Cues Lookup
         val activeCues = current.externalSubtitles?.let { parsed ->
             SubtitleParserEngine.findActiveCues(parsed.cues, pos, current.subtitleDelayMs)
         } ?: current.activeSubtitleCues
 
+        val activeSecCues = current.secondarySubtitles?.let { parsed ->
+            SubtitleParserEngine.findActiveCues(parsed.cues, pos, current.secondarySubtitleDelayMs)
+        } ?: current.activeSecondarySubtitleCues
+
         // Sleep timer countdown
         var updatedTimer = current.sleepTimer
         if (updatedTimer.isActive && !updatedTimer.stopAtEndOfTrack && current.isPlaying) {
-            val remaining = (updatedTimer.remainingMs - 100L).coerceAtLeast(0L)
+            val remaining = (updatedTimer.remainingMs - intervalMs).coerceAtLeast(0L)
             updatedTimer = updatedTimer.copy(remainingMs = remaining)
             if (remaining == 0L) {
                 pause()
@@ -1095,11 +1473,11 @@ class PlaybackController @Inject constructor(
         // Crossfade & Sleep Timer fade envelope
         val nextItem = current.queue.getOrNull(current.currentIndex + 1)
         val isConsecutiveAlbum = gaplessPlayback &&
-            current.currentItem != null &&
+            item != null &&
             nextItem != null &&
-            current.currentItem!!.mediaType == MediaType.AUDIO &&
-            current.currentItem!!.album == nextItem.album &&
-            current.currentItem!!.album != "Unknown Album"
+            item.mediaType == MediaType.AUDIO &&
+            item.album == nextItem.album &&
+            item.album != "Unknown Album"
 
         val envGain = CrossfadeController.computeEnvelopeGain(
             positionMs = pos,
@@ -1119,6 +1497,8 @@ class PlaybackController @Inject constructor(
                 durationMs = dur,
                 bufferedPositionMs = buf,
                 activeSubtitleCues = activeCues,
+                activeSecondarySubtitleCues = activeSecCues,
+                upNextCountdownSec = countdownSec,
                 sleepTimer = updatedTimer
             )
         }
@@ -1243,12 +1623,34 @@ class PlaybackController @Inject constructor(
             metadataExtractor.loadLyricsForMedia(item)
         } else null
 
+        val chapters = withContext(dispatchers.io) {
+            ChapterParserEngine.parseFromUri(context, item.uri, item.durationMs)
+        }
+        val skipRule = if (item.mediaType == MediaType.VIDEO) {
+            repository.getSeriesSkipRule(SeriesGrouper.folderRuleKeyFor(item))
+        } else null
+
+        val upNext = if (item.mediaType == MediaType.VIDEO) {
+            val curState = _state.value
+            curState.queue.getOrNull(curState.currentIndex + 1)
+                ?: runCatching {
+                    val allVideos = repository.observeVideos(includeHidden = false).first()
+                    SeriesGrouper.findNextEpisode(item, allVideos)
+                }.getOrNull()
+        } else null
+
+        val autoAudiobook = audiobookAutoModeSetting && QueueMath.isAudiobookCandidate(item)
+
         _state.update { current ->
             val embeddedOnly = current.subtitleTracks.filterNot { it.isExternal }
             current.copy(
                 subtitleTracks = embeddedOnly + externalTracks,
                 lyrics = lyricsDoc,
                 bookmarks = bookmarks,
+                chapters = chapters,
+                activeSeriesSkipRule = skipRule,
+                upNextCandidate = upNext,
+                isAudiobookMode = autoAudiobook,
                 subtitleDelayMs = prefs.subtitleDelayMs,
                 audioDelayByTrackMs = prefs.audioDelayByTrackMs
             )
@@ -1263,6 +1665,87 @@ class PlaybackController @Inject constructor(
             }
         }
         applyReplayGainForCurrentItem()
+        applyHardwareOffloadPolicy()
+        refreshBatteryAndSpectrumState()
+    }
+
+    private fun computeEffectivePitch(
+        speed: Float,
+        pitchCorrection: Boolean,
+        semitones: Float
+    ): Float {
+        val basePitch = if (pitchCorrection) 1.0f else speed
+        val semiMult = QueueMath.semitonesToPitchMultiplier(semitones)
+        return (basePitch * semiMult).coerceIn(0.25f, 4.0f)
+    }
+
+    private fun applyPlaybackParameters() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { applyPlaybackParameters() }
+            return
+        }
+        val snap = _state.value
+        val effectivePitch = computeEffectivePitch(
+            speed = snap.playbackSpeed,
+            pitchCorrection = snap.pitchCorrection,
+            semitones = snap.dspConfig.pitchSemitones
+        )
+        exoPlayer?.playbackParameters = PlaybackParameters(snap.playbackSpeed, effectivePitch)
+    }
+
+    private fun applyHardwareOffloadPolicy() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { applyHardwareOffloadPolicy() }
+            return
+        }
+        val player = exoPlayer ?: return
+        val snap = _state.value
+        val isAudioSession = snap.currentItem?.mediaType == MediaType.AUDIO ||
+            snap.playbackMode == PlaybackMode.BACKGROUND_AUDIO
+        val shouldOffload = hardwareAudioOffloadSetting &&
+            isAudioSession &&
+            dspAudioProcessor.isDspBypassed() &&
+            snap.playbackSpeed == 1.0f
+
+        val offloadPrefs = if (shouldOffload) {
+            TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
+                .setIsGaplessSupportRequired(gaplessPlayback)
+                .setIsSpeedChangeSupportRequired(false)
+                .build()
+        } else {
+            TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                .build()
+        }
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setAudioOffloadPreferences(offloadPrefs)
+            .build()
+        if (snap.isHardwareOffloadActive != shouldOffload) {
+            _state.update { it.copy(isHardwareOffloadActive = shouldOffload) }
+        }
+    }
+
+    private fun refreshBatteryAndSpectrumState() {
+        val snap = _state.value
+        val isAudioActive = snap.currentItem?.mediaType == MediaType.AUDIO
+        val enableFft = snap.isPlaying &&
+            isAudioActive &&
+            visualizerVisible &&
+            !snap.isLowBatteryMode &&
+            !snap.isHardwareOffloadActive
+        dspAudioProcessor.setSpectrumEnabled(enableFft)
+    }
+
+    private fun pushWidgetUpdate() {
+        val snap = _state.value
+        val item = snap.currentItem
+        val title = item?.title ?: "ApexMedia"
+        val subtitle = item?.artist?.takeIf { it != "Unknown Artist" }
+            ?: item?.folderName?.ifBlank { null }
+            ?: "Tap to open library"
+        ApexMediaWidgetProvider.pushState(context, title, subtitle, snap.isPlaying)
     }
 
     private fun applyReplayGainForCurrentItem() {
@@ -1342,8 +1825,8 @@ class PlaybackController @Inject constructor(
     }
 
     fun release() {
-        tickerRunning = false
-        mainHandler.removeCallbacks(tickerRunnable)
+        stopTicker()
+        dspAudioProcessor.setSpectrumEnabled(false)
         focusRequest?.let { req -> runCatching { audioManager?.abandonAudioFocusRequest(req) } }
         platformAudioEffects.release()
         exoPlayer?.removeListener(playerListener)

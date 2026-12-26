@@ -39,8 +39,13 @@ android {
         applicationId = "com.apexmedia.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10100
-        versionName = "1.1.0"
+        versionCode = 20000
+        versionName = "2.0.0"
+        buildConfigField(
+            "String",
+            "GITHUB_UPDATE_REPO",
+            "\"${System.getenv("APEX_GITHUB_REPO") ?: "apexmedia-player/apexmedia"}\""
+        )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("en")

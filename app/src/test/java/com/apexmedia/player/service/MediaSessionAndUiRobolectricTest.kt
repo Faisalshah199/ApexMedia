@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import com.apexmedia.player.core.model.AppSettings
 import com.apexmedia.player.core.model.DspConfig
@@ -149,8 +150,8 @@ class MediaSessionAndUiRobolectricTest {
             }
         }
 
-        composeRule.onNodeWithTag("setting_resume_on_connect").assertIsOff()
-        composeRule.onNodeWithTag("setting_resume_on_connect").performClick()
+        composeRule.onNodeWithTag("setting_resume_on_connect").performScrollTo().assertIsOff()
+        composeRule.onNodeWithTag("setting_resume_on_connect").performScrollTo().performClick()
         assertTrue(currentSettings.resumeOnConnect)
     }
 

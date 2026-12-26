@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.BatteryManager
+import android.os.Build
+import android.view.Surface
+import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -36,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
@@ -44,6 +49,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -58,6 +64,7 @@ import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Rotate90DegreesCw
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
@@ -78,6 +85,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -117,10 +125,13 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.apexmedia.player.core.common.FormatUtils
 import com.apexmedia.player.core.model.AspectRatioMode
+import com.apexmedia.player.core.model.AudioOutputRoute
 import com.apexmedia.player.core.model.DecoderMode
 import com.apexmedia.player.core.model.DspConfig
 import com.apexmedia.player.core.model.EqPreset
+import com.apexmedia.player.core.model.GestureAction
 import com.apexmedia.player.core.model.MediaBookmark
+import com.apexmedia.player.core.model.MediaChapter
 import com.apexmedia.player.core.model.OrientationMode
 import com.apexmedia.player.core.model.PlaybackMode
 import com.apexmedia.player.core.model.SubtitleEncoding
@@ -130,6 +141,7 @@ import com.apexmedia.player.core.model.VideoPicturePreset
 import com.apexmedia.player.core.model.VideoTransformState
 import com.apexmedia.player.engine.playback.PlaybackSnapshot
 import com.apexmedia.player.engine.subtitle.SubtitleCue
+import com.apexmedia.player.engine.subtitle.SubtitleParserEngine
 import com.apexmedia.player.feature.audio.DspEqualizerContent
 import com.apexmedia.player.ui.components.GlassBadge
 import com.apexmedia.player.ui.components.GlassCircleAction
@@ -208,7 +220,19 @@ fun VideoPlayerScreen(
     onToggleMirror: () -> Unit = {},
     onToggleFlip: () -> Unit = {},
     onRotate90: () -> Unit = {},
-    onResetTransform: () -> Unit = {}
+    onResetTransform: () -> Unit = {},
+    onPickSecondarySubtitle: () -> Unit = {},
+    onClearSecondarySubtitle: () -> Unit = {},
+    onSetSecondarySubtitleDelay: (Long) -> Unit = {},
+    onAutoSyncSubtitle: (Int) -> Unit = {},
+    onJumpToChapter: (MediaChapter) -> Unit = {},
+    onSaveSeriesSkipRule: (Int, Int, Boolean) -> Unit = { _, _, _ -> },
+    onPlayUpNextNow: () -> Unit = {},
+    onDismissUpNext: () -> Unit = {},
+    onExportAbClip: (Boolean) -> Unit = {},
+    onKidsLongUnlock: () -> Unit = {},
+    onMinimizeToFloating: () -> Unit = {},
+    onSaveDspForRoute: (AudioOutputRoute) -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -326,6 +350,21 @@ fun VideoPlayerScreen(
                         view.player = currentPlayer
                     }
                     view.resizeMode = resizeMode
+                    // Auto Refresh-Rate Match (API 30+): syncs display Hz to native 24/25/30/50/60/120fps cinema cadence
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        uiState.autoFrameRateMatch &&
+                        snapshot.videoFrameRate in 20f..120f
+                    ) {
+                        val surface = (view.videoSurfaceView as? SurfaceView)?.holder?.surface
+                        if (surface != null && surface.isValid) {
+                            runCatching {
+                                surface.setFrameRate(
+                                    snapshot.videoFrameRate,
+                                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                                )
+                            }
+                        }
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -354,20 +393,37 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Styled External Subtitle Overlay
+        // Styled Primary External Subtitle Overlay (Bottom)
         if (snapshot.activeSubtitleCues.isNotEmpty() && snapshot.playbackMode != PlaybackMode.BACKGROUND_AUDIO) {
             SubtitleOverlay(
                 cues = snapshot.activeSubtitleCues,
                 style = snapshot.subtitleStyle,
+                isSecondaryTop = false,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("subtitle_overlay")
             )
         }
 
-        // Unified Gesture Layer: Tap, Double-Tap Seek, Hold-to-2x Speed, Pinch Zoom/Pan, Brightness/200% Volume/Scrub
+        // Dual Subtitles: Secondary External Subtitle Overlay (Top)
+        if (snapshot.activeSecondarySubtitleCues.isNotEmpty() && snapshot.playbackMode != PlaybackMode.BACKGROUND_AUDIO) {
+            SubtitleOverlay(
+                cues = snapshot.activeSecondarySubtitleCues,
+                style = snapshot.subtitleStyle.copy(
+                    fontSizeSp = (snapshot.subtitleStyle.fontSizeSp * 0.88f).coerceAtLeast(12f),
+                    textColorArgb = 0xFFFDE68AL
+                ),
+                isSecondaryTop = true,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("secondary_subtitle_overlay")
+            )
+        }
+
+        // Unified Gesture Layer: Tap, Double-Tap Seek, Hold-to-Nx Speed, Pinch Zoom/Pan, Customizable Left/Right Swipe
         if (!uiState.inPipMode) {
             val latestHoldBoost by androidx.compose.runtime.rememberUpdatedState(snapshot.isHoldSpeedBoostActive)
+            val gestureCfg = uiState.gestureHudConfig
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -413,7 +469,7 @@ fun VideoPlayerScreen(
                             }
                         }
                     }
-                    .pointerInput(snapshot.isScreenLocked, viewportSize, snapshot.positionMs, snapshot.durationMs, snapshot.volumeBoostPercent) {
+                    .pointerInput(snapshot.isScreenLocked, viewportSize, snapshot.positionMs, snapshot.durationMs, snapshot.volumeBoostPercent, gestureCfg) {
                         if (snapshot.isScreenLocked) return@pointerInput
                         detectDragGestures(
                             onDragStart = {
@@ -452,10 +508,18 @@ fun VideoPlayerScreen(
                                 if (dragMode == DragGestureMode.NONE) {
                                     dragMode = if (abs(dragAmount.x) > abs(dragAmount.y)) {
                                         DragGestureMode.SCRUB
-                                    } else if (change.position.x < w / 2f) {
-                                        DragGestureMode.BRIGHTNESS
                                     } else {
-                                        DragGestureMode.VOLUME
+                                        val action = if (change.position.x < w / 2f) {
+                                            gestureCfg.leftSwipeAction
+                                        } else {
+                                            gestureCfg.rightSwipeAction
+                                        }
+                                        when (action) {
+                                            GestureAction.BRIGHTNESS -> DragGestureMode.BRIGHTNESS
+                                            GestureAction.VOLUME_BOOST -> DragGestureMode.VOLUME
+                                            GestureAction.SCRUB -> DragGestureMode.SCRUB
+                                            GestureAction.NONE -> DragGestureMode.NONE
+                                        }
                                     }
                                 }
 
@@ -472,7 +536,6 @@ fun VideoPlayerScreen(
                                     }
 
                                     DragGestureMode.VOLUME -> {
-                                        // Smooth 0% -> 100% hardware volume -> 200% MX software boost!
                                         val delta = (-dragAmount.y / (h * 0.65f)) * 160f
                                         dragStartVolume200 = (dragStartVolume200 + delta).coerceIn(0f, 200f)
                                         val pctInt = dragStartVolume200.roundToInt()
@@ -501,10 +564,10 @@ fun VideoPlayerScreen(
             )
         }
 
-        // Hold-to-2x Speed Floating Banner (tap to release if locked on)
+        // Hold-to-Nx Speed Floating Banner
         if (snapshot.isHoldSpeedBoostActive && !uiState.inPipMode) {
             GlassBadge(
-                text = "2.0x Fast Forward >> (Tap to restore)",
+                text = "${FormatUtils.formatSpeed(snapshot.playbackSpeed)} Fast Forward >> (Tap to restore)",
                 tint = AmberHighlight,
                 icon = Icons.Default.FastForward,
                 onClick = { onHoldSpeedBoost(false) },
@@ -526,14 +589,54 @@ fun VideoPlayerScreen(
             )
         }
 
-        // Gesture Feedback HUD (Vertical Brightness / 200% Boost Volume / Scrub Thumbnail / Zoom / Toast)
+        // Gesture Feedback HUD (Vertical Brightness / 200% Boost Volume / 5-Frame Storyboard / Zoom / Toast)
         GestureHudOverlay(
             overlay = uiState.gestureOverlay,
             modifier = Modifier.align(Alignment.Center)
         )
 
-        // Screen Lock Overlay with Two-Stage Accidental-Tap Guard
+        // "Up Next in 5s" Floating Binge-Watch Card
+        val nextEp = snapshot.upNextCandidate
+        val countdown = snapshot.upNextCountdownSec
+        if (nextEp != null && countdown != null && !uiState.inPipMode && !snapshot.isScreenLocked) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = GlassDark,
+                border = BorderStroke(1.dp, SkyAccent.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = 116.dp)
+                    .width(265.dp)
+                    .testTag("up_next_countdown_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Up Next in ${countdown}s",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SkyAccent
+                    )
+                    Text(
+                        nextEp.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onPlayUpNextNow, modifier = Modifier.weight(1f)) {
+                            Text("Play Now")
+                        }
+                        OutlinedButton(onClick = onDismissUpNext) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Screen Lock Overlay with Standard Accidental-Tap Guard OR 4-Tap / Long-Press Kids Lock
         if (snapshot.isScreenLocked && !uiState.inPipMode) {
+            val isKids = uiState.gestureHudConfig.kidsLockMode
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -545,13 +648,32 @@ fun VideoPlayerScreen(
                         .align(Alignment.TopStart)
                         .padding(24.dp)
                 ) {
-                    GlassBadge(
-                        text = "Tap again to unlock",
-                        tint = AmberHighlight,
-                        icon = Icons.Default.LockOpen,
-                        onClick = onUnlockPressed,
-                        modifier = Modifier.testTag("unlock_confirm_button")
-                    )
+                    val label = if (isKids) {
+                        val left = (4 - uiState.kidsLockTapCount).coerceAtLeast(1)
+                        "Kids Lock • $left tap(s) or hold to unlock"
+                    } else {
+                        "Tap again to unlock"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = GlassDark,
+                        border = BorderStroke(1.dp, AmberHighlight.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .combinedClickable(
+                                onClick = onUnlockPressed,
+                                onLongClick = if (isKids) onKidsLongUnlock else onUnlockPressed
+                            )
+                            .testTag("unlock_confirm_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.LockOpen, contentDescription = null, tint = AmberHighlight, modifier = Modifier.size(16.dp))
+                            Text(label, style = MaterialTheme.typography.labelMedium, color = AmberHighlight)
+                        }
+                    }
                 }
             }
         }
@@ -595,7 +717,6 @@ fun VideoPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                // Interactive MX-style HW/SW Decoder Switcher Pill
                                 val isSw = snapshot.effectiveDecoderIsSoftware || snapshot.decoderMode == DecoderMode.SOFTWARE
                                 GlassBadge(
                                     text = if (isSw) "SW / FFmpeg" else "HW",
@@ -608,6 +729,13 @@ fun VideoPlayerScreen(
                                         text = "$clockLabel • $batteryPercent%",
                                         icon = Icons.Default.BatteryStd,
                                         tint = Color.White.copy(alpha = 0.85f)
+                                    )
+                                }
+                                snapshot.currentChapter?.let { ch ->
+                                    GlassBadge(
+                                        text = ch.title.take(18),
+                                        tint = SkyAccent,
+                                        onClick = { onOpenSheet(PlayerSheet.CHAPTERS) }
                                     )
                                 }
                                 if (snapshot.abLoop.isActive) {
@@ -628,7 +756,7 @@ fun VideoPlayerScreen(
                             contentDescription = "Subtitles",
                             onClick = { onOpenSheet(PlayerSheet.SUBTITLES) },
                             size = 38.dp,
-                            active = snapshot.selectedSubtitleTrackId != null,
+                            active = snapshot.selectedSubtitleTrackId != null || snapshot.secondarySubtitles != null,
                             modifier = Modifier.testTag("video_subtitles_btn")
                         )
                         GlassCircleAction(
@@ -648,76 +776,94 @@ fun VideoPlayerScreen(
                         )
                     }
 
-                    // Scrollable Quick Cinema Pill Strip (MX + VLC + MPV power tools in 1 tap!)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GlassBadge(
-                            text = if (snapshot.volumeBoostPercent > 100) "Boost ${snapshot.volumeBoostPercent}%" else "Boost 100%",
-                            icon = Icons.AutoMirrored.Filled.VolumeUp,
-                            tint = if (snapshot.volumeBoostPercent > 100) FlameBoost else Color.White,
-                            onClick = {
-                                val next = when {
-                                    snapshot.volumeBoostPercent < 125 -> 125
-                                    snapshot.volumeBoostPercent < 150 -> 150
-                                    snapshot.volumeBoostPercent < 200 -> 200
-                                    else -> 100
-                                }
-                                onSetVolumeBoost(next)
-                            },
-                            modifier = Modifier.testTag("video_boost_pill")
-                        )
-                        GlassBadge(
-                            text = if (snapshot.videoTransform.picturePreset != VideoPicturePreset.STANDARD) {
-                                snapshot.videoTransform.picturePreset.label
-                            } else "Night / Color",
-                            icon = Icons.Default.NightsStay,
-                            tint = if (snapshot.videoTransform.picturePreset != VideoPicturePreset.STANDARD) AmberHighlight else Color.White,
-                            onClick = { onOpenSheet(PlayerSheet.PICTURE_AND_TRANSFORM) },
-                            modifier = Modifier.testTag("video_picture_pill")
-                        )
-                        GlassBadge(
-                            text = "Skip Intro",
-                            icon = Icons.Default.FastForward,
-                            tint = SkyAccent,
-                            onClick = onSkipIntro,
-                            modifier = Modifier.testTag("video_skip_intro_pill")
-                        )
-                        GlassBadge(
-                            text = if (snapshot.bookmarks.isEmpty()) "Bookmark" else "Bookmarks (${snapshot.bookmarks.size})",
-                            icon = Icons.Default.BookmarkAdd,
-                            tint = if (snapshot.bookmarks.isNotEmpty()) AmberHighlight else Color.White,
-                            onClick = { onOpenSheet(PlayerSheet.BOOKMARKS) },
-                            modifier = Modifier.testTag("video_bookmarks_pill")
-                        )
-                        GlassBadge(
-                            text = "Screenshot",
-                            icon = Icons.Default.CameraAlt,
-                            onClick = onCaptureScreenshot,
-                            modifier = Modifier.testTag("video_screenshot_pill")
-                        )
-                        GlassBadge(
-                            text = "EQ / DSP",
-                            icon = Icons.Default.Tune,
-                            tint = if (snapshot.dspConfig.enabled) SkyAccent else Color.White,
-                            onClick = { onOpenSheet(PlayerSheet.DSP_EQUALIZER) },
-                            modifier = Modifier.testTag("video_dsp_btn")
-                        )
-                        GlassBadge(
-                            text = if (snapshot.videoTransform.mirrorHorizontal) "Mirrored" else "Mirror",
-                            icon = Icons.Default.Flip,
-                            tint = if (snapshot.videoTransform.mirrorHorizontal) SkyAccent else Color.White,
-                            onClick = onToggleMirror
-                        )
-                        GlassBadge(
-                            text = if (snapshot.videoTransform.rotationDegrees != 0) "${snapshot.videoTransform.rotationDegrees}°" else "Rotate",
-                            icon = Icons.Default.Rotate90DegreesCw,
-                            tint = if (snapshot.videoTransform.rotationDegrees != 0) SkyAccent else Color.White,
-                            onClick = onRotate90
-                        )
+                    // Scrollable Quick Cinema Pill Strip (hidden automatically in Minimal HUD mode)
+                    if (!uiState.gestureHudConfig.minimalHudMode) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GlassBadge(
+                                text = "Mini Float",
+                                icon = Icons.Default.PictureInPictureAlt,
+                                tint = SkyAccent,
+                                onClick = onMinimizeToFloating,
+                                modifier = Modifier.testTag("video_floating_mini_btn")
+                            )
+                            GlassBadge(
+                                text = if (snapshot.volumeBoostPercent > 100) "Boost ${snapshot.volumeBoostPercent}%" else "Boost 100%",
+                                icon = Icons.AutoMirrored.Filled.VolumeUp,
+                                tint = if (snapshot.volumeBoostPercent > 100) FlameBoost else Color.White,
+                                onClick = {
+                                    val next = when {
+                                        snapshot.volumeBoostPercent < 125 -> 125
+                                        snapshot.volumeBoostPercent < 150 -> 150
+                                        snapshot.volumeBoostPercent < 200 -> 200
+                                        else -> 100
+                                    }
+                                    onSetVolumeBoost(next)
+                                },
+                                modifier = Modifier.testTag("video_boost_pill")
+                            )
+                            GlassBadge(
+                                text = if (snapshot.videoTransform.picturePreset != VideoPicturePreset.STANDARD) {
+                                    snapshot.videoTransform.picturePreset.label
+                                } else "Night / Color",
+                                icon = Icons.Default.NightsStay,
+                                tint = if (snapshot.videoTransform.picturePreset != VideoPicturePreset.STANDARD) AmberHighlight else Color.White,
+                                onClick = { onOpenSheet(PlayerSheet.PICTURE_AND_TRANSFORM) },
+                                modifier = Modifier.testTag("video_picture_pill")
+                            )
+                            GlassBadge(
+                                text = "Skip Intro (+${snapshot.activeSeriesSkipRule?.introSkipSec ?: 85}s)",
+                                icon = Icons.Default.FastForward,
+                                tint = SkyAccent,
+                                onClick = onSkipIntro,
+                                modifier = Modifier.testTag("video_skip_intro_pill")
+                            )
+                            if (snapshot.chapters.isNotEmpty()) {
+                                GlassBadge(
+                                    text = "Chapters (${snapshot.chapters.size})",
+                                    icon = Icons.AutoMirrored.Filled.List,
+                                    tint = SkyAccent,
+                                    onClick = { onOpenSheet(PlayerSheet.CHAPTERS) },
+                                    modifier = Modifier.testTag("video_chapters_pill")
+                                )
+                            }
+                            GlassBadge(
+                                text = if (snapshot.bookmarks.isEmpty()) "Bookmark" else "Bookmarks (${snapshot.bookmarks.size})",
+                                icon = Icons.Default.BookmarkAdd,
+                                tint = if (snapshot.bookmarks.isNotEmpty()) AmberHighlight else Color.White,
+                                onClick = { onOpenSheet(PlayerSheet.BOOKMARKS) },
+                                modifier = Modifier.testTag("video_bookmarks_pill")
+                            )
+                            GlassBadge(
+                                text = "Screenshot",
+                                icon = Icons.Default.CameraAlt,
+                                onClick = onCaptureScreenshot,
+                                modifier = Modifier.testTag("video_screenshot_pill")
+                            )
+                            GlassBadge(
+                                text = "EQ / DRC",
+                                icon = Icons.Default.Tune,
+                                tint = if (snapshot.dspConfig.enabled || snapshot.dspConfig.drcNightMode) SkyAccent else Color.White,
+                                onClick = { onOpenSheet(PlayerSheet.DSP_EQUALIZER) },
+                                modifier = Modifier.testTag("video_dsp_btn")
+                            )
+                            GlassBadge(
+                                text = if (snapshot.videoTransform.mirrorHorizontal) "Mirrored" else "Mirror",
+                                icon = Icons.Default.Flip,
+                                tint = if (snapshot.videoTransform.mirrorHorizontal) SkyAccent else Color.White,
+                                onClick = onToggleMirror
+                            )
+                            GlassBadge(
+                                text = if (snapshot.videoTransform.rotationDegrees != 0) "${snapshot.videoTransform.rotationDegrees}°" else "Rotate",
+                                icon = Icons.Default.Rotate90DegreesCw,
+                                tint = if (snapshot.videoTransform.rotationDegrees != 0) SkyAccent else Color.White,
+                                onClick = onRotate90
+                            )
+                        }
                     }
                 }
 
@@ -770,7 +916,7 @@ fun VideoPlayerScreen(
                     )
                 }
 
-                // Bottom Cinema Timeline with Bookmark Markers + Precision Control Row
+                // Bottom Cinema Timeline with Chapter Segments + Bookmark Markers + Precision Control Row
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -805,30 +951,44 @@ fun VideoPlayerScreen(
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            // Visual Bookmark Marker Dots overlaid on Seekbar
-                            if (snapshot.bookmarks.isNotEmpty() && snapshot.durationMs > 0L) {
-                                Row(
+                            // Visual Chapter Segment Ticks & Bookmark Marker Dots overlaid on Seekbar
+                            if ((snapshot.bookmarks.isNotEmpty() || snapshot.chapters.size > 1) && snapshot.durationMs > 0L) {
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(horizontal = 8.dp)
+                                        .height(12.dp)
                                 ) {
-                                    Box(modifier = Modifier.fillMaxWidth().height(12.dp)) {
-                                        snapshot.bookmarks.forEach { bm ->
-                                            val fraction = (bm.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                                    snapshot.chapters.drop(1).forEach { ch ->
+                                        val fraction = (ch.startMs.toFloat() / dur.toFloat()).coerceIn(0.01f, 0.99f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(fraction)
+                                                .align(Alignment.CenterStart)
+                                        ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .fillMaxWidth(fraction.coerceAtLeast(0.01f))
-                                                    .align(Alignment.CenterStart)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(7.dp)
-                                                        .align(Alignment.CenterEnd)
-                                                        .clip(CircleShape)
-                                                        .background(AmberHighlight)
-                                                )
-                                            }
+                                                    .width(2.dp)
+                                                    .height(10.dp)
+                                                    .align(Alignment.CenterEnd)
+                                                    .background(Color.White.copy(alpha = 0.85f))
+                                            )
+                                        }
+                                    }
+                                    snapshot.bookmarks.forEach { bm ->
+                                        val fraction = (bm.positionMs.toFloat() / dur.toFloat()).coerceIn(0.01f, 0.99f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(fraction)
+                                                .align(Alignment.CenterStart)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .align(Alignment.CenterEnd)
+                                                    .clip(CircleShape)
+                                                    .background(AmberHighlight)
+                                            )
                                         }
                                     }
                                 }
@@ -919,17 +1079,28 @@ fun VideoPlayerScreen(
                     snapshot = snapshot,
                     onSelectTrack = onSelectSubtitleTrack,
                     onPickExternal = onPickExternalSubtitle,
+                    onPickSecondary = onPickSecondarySubtitle,
+                    onClearSecondary = onClearSecondarySubtitle,
                     onSetDelay = onSetSubtitleDelay,
+                    onSetSecondaryDelay = onSetSecondarySubtitleDelay,
+                    onSeekTo = { pos ->
+                        onSeekTo(pos)
+                        onCloseSheet()
+                    },
+                    onAutoSyncCue = onAutoSyncSubtitle,
                     onUpdateStyle = onUpdateSubtitleStyle
                 )
 
                 PlayerSheet.SPEED_AND_LOOP -> SpeedAndAbLoopSheet(
                     snapshot = snapshot,
+                    isExportingClip = uiState.isExportingClip,
                     onSetSpeed = onSetSpeed,
                     onSetPitchCorrection = onSetPitchCorrection,
                     onSetPointA = onSetAbPointA,
                     onSetPointB = onSetAbPointB,
                     onClearAbLoop = onClearAbLoop,
+                    onExportClip = onExportAbClip,
+                    onSaveSeriesSkipRule = onSaveSeriesSkipRule,
                     onStepFrame = onStepFrame
                 )
 
@@ -945,7 +1116,10 @@ fun VideoPlayerScreen(
                     dspConfig = snapshot.dspConfig,
                     onUpdateDsp = onUpdateDsp,
                     onSelectPreset = onSelectEqPreset,
-                    onUpdateBand = onUpdateEqBand
+                    onUpdateBand = onUpdateEqBand,
+                    activeOutputRoute = snapshot.outputRoute,
+                    activeDeviceProfileLabel = snapshot.activeDeviceProfileLabel,
+                    onSaveProfileForRoute = onSaveDspForRoute
                 )
 
                 PlayerSheet.PICTURE_AND_TRANSFORM -> PictureAndTransformSheet(
@@ -967,6 +1141,15 @@ fun VideoPlayerScreen(
                         onCloseSheet()
                     },
                     onDelete = onDeleteBookmark
+                )
+
+                PlayerSheet.CHAPTERS -> ChaptersSheet(
+                    chapters = snapshot.chapters,
+                    currentChapterIndex = snapshot.currentChapter?.index ?: -1,
+                    onJump = { ch ->
+                        onJumpToChapter(ch)
+                        onCloseSheet()
+                    }
                 )
 
                 PlayerSheet.SLEEP_TIMER, PlayerSheet.NONE -> Unit
@@ -1054,16 +1237,47 @@ private fun GestureHudOverlay(
                     modifier = Modifier.padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    overlay.scrubPreviewBitmap?.let { bmp ->
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Scrub Preview",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = 180.dp, height = 100.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                        )
+                    if (overlay.storyboardFrames.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.testTag("storyboard_filmstrip")
+                        ) {
+                            val centerIdx = overlay.storyboardFrames.size / 2
+                            overlay.storyboardFrames.forEachIndexed { idx, (_, bmp) ->
+                                val isCenter = idx == centerIdx
+                                val w = if (isCenter) 94.dp else 56.dp
+                                val h = if (isCenter) 54.dp else 34.dp
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = w, height = h)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Storyboard frame",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(6.dp))
+                    } else {
+                        overlay.scrubPreviewBitmap?.let { bmp ->
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Scrub Preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 180.dp, height = 100.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
                     }
                     Text(
                         text = FormatUtils.formatDuration(target),
@@ -1125,7 +1339,8 @@ private fun VerticalMeterPill(
 private fun SubtitleOverlay(
     cues: List<SubtitleCue>,
     style: SubtitleStyle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSecondaryTop: Boolean = false
 ) {
     val fontFamily = when (style.fontFamily) {
         SubtitleFontFamily.SANS_SERIF, SubtitleFontFamily.SANS_BOLD -> FontFamily.SansSerif
@@ -1136,9 +1351,15 @@ private fun SubtitleOverlay(
 
     Box(modifier = modifier.padding(horizontal = 24.dp)) {
         Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = (bottomFraction * 260f).dp),
+            modifier = if (isSecondaryTop) {
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 54.dp)
+            } else {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = (bottomFraction * 260f).dp)
+            },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1414,10 +1635,22 @@ private fun SubtitlesSheet(
     snapshot: PlaybackSnapshot,
     onSelectTrack: (String?) -> Unit,
     onPickExternal: () -> Unit,
+    onPickSecondary: () -> Unit,
+    onClearSecondary: () -> Unit,
     onSetDelay: (Long) -> Unit,
+    onSetSecondaryDelay: (Long) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onAutoSyncCue: (Int) -> Unit,
     onUpdateStyle: (SubtitleStyle) -> Unit
 ) {
     val style = snapshot.subtitleStyle
+    var subSearchQuery by remember { mutableStateOf("") }
+    val allCues = snapshot.externalSubtitles?.cues.orEmpty()
+    val searchMatches = remember(subSearchQuery, allCues) {
+        if (subSearchQuery.isBlank()) emptyList()
+        else SubtitleParserEngine.searchCues(allCues, subSearchQuery, limit = 15)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1432,7 +1665,99 @@ private fun SubtitlesSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Subtitles (.srt / .ass / .vtt)", style = MaterialTheme.typography.titleLarge)
-            OutlinedButton(onClick = onPickExternal) { Text("Load File") }
+            OutlinedButton(onClick = onPickExternal) { Text("Load 1st") }
+        }
+
+        // Dual Subtitles Section
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Dual Subtitles (Top Overlay)", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (snapshot.secondarySubtitles != null) {
+                                "Loaded ${snapshot.secondarySubtitles.cues.size} cues (${snapshot.secondarySubtitles.format.name})"
+                            } else "Load a second language track simultaneously",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = onPickSecondary,
+                            modifier = Modifier.testTag("load_secondary_sub_btn")
+                        ) { Text("Load 2nd") }
+                        if (snapshot.secondarySubtitles != null) {
+                            TextButton(onClick = onClearSecondary) { Text("Clear") }
+                        }
+                    }
+                }
+                if (snapshot.secondarySubtitles != null) {
+                    Text(
+                        "2nd Subtitle Delay: ${FormatUtils.formatSignedDeltaMs(snapshot.secondarySubtitleDelayMs)}",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Slider(
+                        value = snapshot.secondarySubtitleDelayMs.toFloat(),
+                        onValueChange = { onSetSecondaryDelay((it / 50f).roundToInt() * 50L) },
+                        valueRange = -15_000f..15_000f
+                    )
+                }
+            }
+        }
+
+        // Subtitle Search & Jump + One-Tap Auto-Sync
+        if (allCues.isNotEmpty()) {
+            OutlinedTextField(
+                value = subSearchQuery,
+                onValueChange = { subSearchQuery = it },
+                placeholder = { Text("Search dialogue line to Jump or Auto-Sync...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("subtitle_search_field")
+            )
+            if (searchMatches.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    searchMatches.forEach { (cueIdx, cue) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSeekTo((cue.startMs + snapshot.subtitleDelayMs).coerceAtLeast(0L)) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(cue.text, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        FormatUtils.formatDuration(cue.startMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SkyAccent
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onAutoSyncCue(cueIdx) },
+                                    modifier = Modifier.testTag("subtitle_auto_sync_btn_$cueIdx")
+                                ) { Text("Sync Here") }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         Row(
@@ -1442,7 +1767,7 @@ private fun SubtitlesSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             RadioButton(selected = snapshot.selectedSubtitleTrackId == null, onClick = { onSelectTrack(null) })
-            Text("Off (Disable Subtitles)")
+            Text("Off (Disable Primary Subtitles)")
         }
 
         snapshot.subtitleTracks.forEach { track ->
@@ -1466,11 +1791,11 @@ private fun SubtitlesSheet(
 
         HorizontalDivider()
 
-        Text("Subtitle Delay: ${FormatUtils.formatSignedDeltaMs(snapshot.subtitleDelayMs)}", style = MaterialTheme.typography.titleMedium)
+        Text("Primary Subtitle Delay: ${FormatUtils.formatSignedDeltaMs(snapshot.subtitleDelayMs)}", style = MaterialTheme.typography.titleMedium)
         Slider(
             value = snapshot.subtitleDelayMs.toFloat(),
             onValueChange = { onSetDelay((it / 50f).roundToInt() * 50L) },
-            valueRange = -10_000f..10_000f
+            valueRange = -15_000f..15_000f
         )
 
         Text("Encoding", style = MaterialTheme.typography.titleMedium)
@@ -1524,13 +1849,26 @@ private fun SubtitlesSheet(
 @Composable
 private fun SpeedAndAbLoopSheet(
     snapshot: PlaybackSnapshot,
+    isExportingClip: Boolean,
     onSetSpeed: (Float) -> Unit,
     onSetPitchCorrection: (Boolean) -> Unit,
     onSetPointA: () -> Unit,
     onSetPointB: () -> Unit,
     onClearAbLoop: () -> Unit,
+    onExportClip: (Boolean) -> Unit,
+    onSaveSeriesSkipRule: (Int, Int, Boolean) -> Unit,
     onStepFrame: (Boolean) -> Unit
 ) {
+    var introSec by remember(snapshot.activeSeriesSkipRule) {
+        mutableIntStateOf(snapshot.activeSeriesSkipRule?.introSkipSec ?: 85)
+    }
+    var outroSec by remember(snapshot.activeSeriesSkipRule) {
+        mutableIntStateOf(snapshot.activeSeriesSkipRule?.outroSkipSec ?: 0)
+    }
+    var autoSkip by remember(snapshot.activeSeriesSkipRule) {
+        mutableStateOf(snapshot.activeSeriesSkipRule?.autoSkipEnabled ?: false)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1565,7 +1903,7 @@ private fun SpeedAndAbLoopSheet(
 
         HorizontalDivider()
 
-        Text("A-B Loop", style = MaterialTheme.typography.titleMedium)
+        Text("A-B Loop & Lossless Clip Export", style = MaterialTheme.typography.titleMedium)
         val abText = buildString {
             append("A: ${snapshot.abLoop.pointAMs?.let { FormatUtils.formatDuration(it) } ?: "--:--"}")
             append("  •  ")
@@ -1578,6 +1916,55 @@ private fun SpeedAndAbLoopSheet(
             Button(onClick = onSetPointB) { Text("Set B") }
             OutlinedButton(onClick = onClearAbLoop) { Text("Clear") }
         }
+        if (snapshot.abLoop.isActive) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { onExportClip(false) },
+                    enabled = !isExportingClip,
+                    modifier = Modifier.testTag("export_ab_clip_btn")
+                ) {
+                    Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isExportingClip) "Exporting..." else "Export MP4 Clip")
+                }
+                OutlinedButton(
+                    onClick = { onExportClip(true) },
+                    enabled = !isExportingClip
+                ) {
+                    Text("Audio (.m4a)")
+                }
+            }
+        }
+
+        HorizontalDivider()
+
+        // Per-Series Auto-Skip Intro & Outro Rules
+        Text("Series Auto-Skip Intro / Outro Rule", style = MaterialTheme.typography.titleMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Auto-Skip Intro on This Series")
+            Switch(checked = autoSkip, onCheckedChange = { autoSkip = it })
+        }
+        Text("Intro Skip: ${introSec}s  •  Outro Up-Next Lead: ${outroSec}s", style = MaterialTheme.typography.labelMedium)
+        Slider(
+            value = introSec.toFloat(),
+            onValueChange = { introSec = (it / 5f).roundToInt() * 5 },
+            valueRange = 15f..180f
+        )
+        Slider(
+            value = outroSec.toFloat(),
+            onValueChange = { outroSec = (it / 5f).roundToInt() * 5 },
+            valueRange = 0f..180f
+        )
+        OutlinedButton(
+            onClick = { onSaveSeriesSkipRule(introSec, outroSec, autoSkip) },
+            modifier = Modifier.testTag("save_series_skip_rule_btn")
+        ) {
+            Text("Save Skip Rule for Series")
+        }
 
         HorizontalDivider()
 
@@ -1585,6 +1972,60 @@ private fun SpeedAndAbLoopSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = { onStepFrame(false) }) { Text("-1 Frame") }
             OutlinedButton(onClick = { onStepFrame(true) }) { Text("+1 Frame") }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun ChaptersSheet(
+    chapters: List<MediaChapter>,
+    currentChapterIndex: Int,
+    onJump: (MediaChapter) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+            .testTag("chapters_sheet"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Embedded Chapters (${chapters.size})", style = MaterialTheme.typography.titleLarge)
+        if (chapters.isEmpty()) {
+            Text(
+                "No embedded MP4/MKV chapter metadata found in this file.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            chapters.forEach { ch ->
+                val isCurrent = ch.index == currentChapterIndex
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onJump(ch) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${ch.index + 1}. ${ch.title}", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${FormatUtils.formatDuration(ch.startMs)} – ${FormatUtils.formatDuration(ch.endMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SkyAccent
+                            )
+                        }
+                        if (isCurrent) {
+                            Text("Playing", style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
+                        }
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(16.dp))
     }

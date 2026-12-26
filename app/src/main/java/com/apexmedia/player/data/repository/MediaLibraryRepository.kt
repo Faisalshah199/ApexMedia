@@ -4,20 +4,38 @@ import android.content.Intent
 import android.net.Uri
 import com.apexmedia.player.core.common.DispatcherProvider
 import com.apexmedia.player.core.common.FormatUtils
+import com.apexmedia.player.core.database.BookmarkDao
+import com.apexmedia.player.core.database.DeviceDspProfileDao
 import com.apexmedia.player.core.database.HistoryDao
+import com.apexmedia.player.core.database.MediaBookmarkEntity
 import com.apexmedia.player.core.database.MediaDao
+import com.apexmedia.player.core.database.NetworkShareDao
 import com.apexmedia.player.core.database.PlaybackHistoryEntity
 import com.apexmedia.player.core.database.PlaylistDao
 import com.apexmedia.player.core.database.PlaylistEntity
 import com.apexmedia.player.core.database.SafRootDao
 import com.apexmedia.player.core.database.SafRootEntity
+import com.apexmedia.player.core.database.SavedStreamDao
+import com.apexmedia.player.core.database.SavedStreamEntity
+import com.apexmedia.player.core.database.SeriesSkipRuleDao
 import com.apexmedia.player.core.database.TrackPreferencesDao
+import com.apexmedia.player.core.database.VaultDao
+import com.apexmedia.player.core.database.VaultEntryEntity
 import com.apexmedia.player.core.database.toDomain
 import com.apexmedia.player.core.database.toEntity
+import com.apexmedia.player.core.model.AudioOutputRoute
+import com.apexmedia.player.core.model.DeviceDspProfile
+import com.apexmedia.player.core.model.DspConfig
 import com.apexmedia.player.core.model.FolderNode
+import com.apexmedia.player.core.model.LibraryInsights
+import com.apexmedia.player.core.model.MediaBookmark
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
+import com.apexmedia.player.core.model.NetworkShare
 import com.apexmedia.player.core.model.Playlist
+import com.apexmedia.player.core.model.SavedStream
+import com.apexmedia.player.core.model.SeriesSkipRule
+import com.apexmedia.player.core.model.SmartPlaylistKind
 import com.apexmedia.player.core.model.SortOrder
 import com.apexmedia.player.core.model.StorageSource
 import com.apexmedia.player.core.model.TrackPreferences
@@ -26,6 +44,10 @@ import com.apexmedia.player.core.storage.FileOperationsManager
 import com.apexmedia.player.core.storage.IncrementalIndexer
 import com.apexmedia.player.core.storage.MediaStorageScanner
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -64,21 +86,69 @@ class MediaLibraryRepository @Inject constructor(
     private val historyDao: HistoryDao,
     private val playlistDao: PlaylistDao,
     private val safRootDao: SafRootDao,
-    private val bookmarkDao: com.apexmedia.player.core.database.BookmarkDao,
-    private val savedStreamDao: com.apexmedia.player.core.database.SavedStreamDao,
+    private val bookmarkDao: BookmarkDao,
+    private val savedStreamDao: SavedStreamDao,
+    private val seriesSkipRuleDao: SeriesSkipRuleDao,
+    private val vaultDao: VaultDao,
+    private val deviceDspProfileDao: DeviceDspProfileDao,
+    private val networkShareDao: NetworkShareDao,
     private val scanner: MediaStorageScanner,
     private val fileOps: FileOperationsManager,
     private val dispatchers: DispatcherProvider
 ) {
 
+    // Session-scoped Vault unlock state: always starts LOCKED on cold start
+    private val _isVaultUnlocked = MutableStateFlow(false)
+    val isVaultUnlocked: StateFlow<Boolean> = _isVaultUnlocked.asStateFlow()
+
+    fun setVaultUnlocked(unlocked: Boolean) {
+        _isVaultUnlocked.value = unlocked
+    }
+
+    fun observeVaultEntries(): Flow<List<VaultEntryEntity>> = vaultDao.observeAll()
+
+    suspend fun lockInVault(targetPath: String, isFolder: Boolean, label: String) = withContext(dispatchers.io) {
+        vaultDao.upsert(
+            VaultEntryEntity(
+                targetPath = targetPath,
+                isFolder = isFolder,
+                label = label.ifBlank { targetPath.substringAfterLast('/') },
+                lockedAtMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun removeFromVault(targetPath: String) = withContext(dispatchers.io) {
+        vaultDao.deleteByTargetPath(targetPath)
+    }
+
+    private fun Flow<List<MediaItem>>.applyVaultFilter(): Flow<List<MediaItem>> =
+        combine(this, vaultDao.observeAll(), _isVaultUnlocked) { items, entries, unlocked ->
+            if (unlocked || entries.isEmpty()) {
+                items
+            } else {
+                val lockedFolders = entries.filter { it.isFolder }.map { it.targetPath }.toSet()
+                val lockedIds = entries.filterNot { it.isFolder }.map { it.targetPath }.toSet()
+                items.filterNot { item ->
+                    item.id in lockedIds ||
+                        item.folderPath in lockedFolders ||
+                        lockedFolders.any { folder -> folder.isNotBlank() && item.folderPath.startsWith("$folder/") }
+                }
+            }
+        }
+
     fun observeAllMedia(includeHidden: Boolean): Flow<List<MediaItem>> =
-        mediaDao.observeAll(includeHidden).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.observeAll(includeHidden).map { rows -> rows.map { it.toDomain() } }.applyVaultFilter()
 
     fun observeVideos(includeHidden: Boolean): Flow<List<MediaItem>> =
-        mediaDao.observeByType(MediaType.VIDEO.name, includeHidden).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.observeByType(MediaType.VIDEO.name, includeHidden)
+            .map { rows -> rows.map { it.toDomain() } }
+            .applyVaultFilter()
 
     fun observeAudio(includeHidden: Boolean): Flow<List<MediaItem>> =
-        mediaDao.observeByType(MediaType.AUDIO.name, includeHidden).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.observeByType(MediaType.AUDIO.name, includeHidden)
+            .map { rows -> rows.map { it.toDomain() } }
+            .applyVaultFilter()
 
     fun observeAlbums(includeHidden: Boolean): Flow<List<AlbumSummary>> =
         observeAudio(includeHidden).map { tracks ->
@@ -135,22 +205,40 @@ class MediaLibraryRepository @Inject constructor(
         }
 
     fun observeByFolder(folderPath: String, includeHidden: Boolean): Flow<List<MediaItem>> =
-        mediaDao.observeByFolder(folderPath, includeHidden).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.observeByFolder(folderPath, includeHidden)
+            .map { rows -> rows.map { it.toDomain() } }
+            .applyVaultFilter()
 
     fun observeFavorites(includeHidden: Boolean): Flow<List<MediaItem>> =
-        mediaDao.observeFavorites(includeHidden).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.observeFavorites(includeHidden)
+            .map { rows -> rows.map { it.toDomain() } }
+            .applyVaultFilter()
 
     fun observeRecentlyPlayed(includeHidden: Boolean, limit: Int = 50): Flow<List<MediaItem>> =
-        mediaDao.observeRecentlyPlayed(limit, includeHidden).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.observeRecentlyPlayed(limit, includeHidden)
+            .map { rows -> rows.map { it.toDomain() } }
+            .applyVaultFilter()
 
     fun observeRecentlyAdded(includeHidden: Boolean, limit: Int = 50): Flow<List<MediaItem>> =
-        mediaDao.observeRecentlyAdded(limit, includeHidden).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.observeRecentlyAdded(limit, includeHidden)
+            .map { rows -> rows.map { it.toDomain() } }
+            .applyVaultFilter()
 
     fun observeMostPlayed(includeHidden: Boolean, limit: Int = 50): Flow<List<MediaItem>> =
-        mediaDao.observeMostPlayed(limit, includeHidden).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.observeMostPlayed(limit, includeHidden)
+            .map { rows -> rows.map { it.toDomain() } }
+            .applyVaultFilter()
 
     fun search(query: String, includeHidden: Boolean): Flow<List<MediaItem>> =
-        mediaDao.search(query.trim(), includeHidden).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.search(query.trim(), includeHidden)
+            .map { rows -> rows.map { it.toDomain() } }
+            .applyVaultFilter()
+
+    fun observeSmartPlaylist(kind: SmartPlaylistKind, includeHidden: Boolean): Flow<List<MediaItem>> =
+        observeAllMedia(includeHidden).map { all -> filterSmartPlaylist(all, kind) }
+
+    fun observeLibraryInsights(includeHidden: Boolean): Flow<LibraryInsights> =
+        observeAllMedia(includeHidden).map { computeLibraryInsights(it) }
 
     fun observePlaylists(): Flow<List<Playlist>> =
         playlistDao.observePlaylists().map { rows ->
@@ -164,6 +252,70 @@ class MediaLibraryRepository @Inject constructor(
         historyDao.observeRecent(limit)
 
     fun observeSafRoots(): Flow<List<SafRootEntity>> = safRootDao.observeRoots()
+
+    // Series Skip Rules (Per-Series Auto-Skip Intro/Outro)
+    fun observeSeriesSkipRules(): Flow<List<SeriesSkipRule>> =
+        seriesSkipRuleDao.observeAll().map { rows -> rows.map { it.toDomain() } }
+
+    suspend fun getSeriesSkipRule(folderKey: String): SeriesSkipRule? = withContext(dispatchers.io) {
+        seriesSkipRuleDao.getByFolderKey(folderKey)?.toDomain()
+    }
+
+    suspend fun saveSeriesSkipRule(rule: SeriesSkipRule) = withContext(dispatchers.io) {
+        seriesSkipRuleDao.upsert(rule.toEntity())
+    }
+
+    suspend fun deleteSeriesSkipRule(folderKey: String) = withContext(dispatchers.io) {
+        seriesSkipRuleDao.deleteByFolderKey(folderKey)
+    }
+
+    // Per-Device Auto-Switching DSP Profiles
+    fun observeDeviceDspProfiles(): Flow<List<DeviceDspProfile>> =
+        deviceDspProfileDao.observeAll().map { rows -> rows.mapNotNull { it.toDomain() } }
+
+    suspend fun getDeviceDspProfile(route: AudioOutputRoute): DeviceDspProfile? = withContext(dispatchers.io) {
+        deviceDspProfileDao.getByRoute(route.name)?.toDomain()
+    }
+
+    suspend fun saveDeviceDspProfile(route: AudioOutputRoute, config: DspConfig) = withContext(dispatchers.io) {
+        deviceDspProfileDao.upsert(DeviceDspProfile(outputRoute = route, dspConfig = config).toEntity())
+    }
+
+    suspend fun deleteDeviceDspProfile(route: AudioOutputRoute) = withContext(dispatchers.io) {
+        deviceDspProfileDao.deleteByRoute(route.name)
+    }
+
+    // LAN / WebDAV Network Shares
+    fun observeNetworkShares(): Flow<List<NetworkShare>> =
+        networkShareDao.observeAll().map { rows -> rows.map { it.toDomain() } }
+
+    suspend fun saveNetworkShare(share: NetworkShare): Long = withContext(dispatchers.io) {
+        networkShareDao.upsert(share.toEntity())
+    }
+
+    suspend fun deleteNetworkShare(id: Long) = withContext(dispatchers.io) {
+        networkShareDao.deleteById(id)
+    }
+
+    suspend fun updateMediaMetadata(
+        mediaId: String,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String,
+        year: Int,
+        artworkUri: String?
+    ) = withContext(dispatchers.io) {
+        mediaDao.updateMetadata(
+            id = mediaId,
+            title = title.trim().ifBlank { "Untitled" },
+            artist = artist.trim().ifBlank { "Unknown Artist" },
+            album = album.trim().ifBlank { "Unknown Album" },
+            genre = genre.trim().ifBlank { "Unknown Genre" },
+            year = year.coerceIn(0, 9999),
+            artworkUri = artworkUri?.takeIf { it.isNotBlank() }
+        )
+    }
 
     suspend fun getMediaById(id: String): MediaItem? = withContext(dispatchers.io) {
         mediaDao.getById(id)?.toDomain()
@@ -222,10 +374,10 @@ class MediaLibraryRepository @Inject constructor(
         )
     }
 
-    fun observeBookmarksForMedia(mediaId: String): Flow<List<com.apexmedia.player.core.model.MediaBookmark>> =
+    fun observeBookmarksForMedia(mediaId: String): Flow<List<MediaBookmark>> =
         bookmarkDao.observeForMedia(mediaId).map { rows -> rows.map { it.toDomain() } }
 
-    suspend fun getBookmarksForMedia(mediaId: String): List<com.apexmedia.player.core.model.MediaBookmark> =
+    suspend fun getBookmarksForMedia(mediaId: String): List<MediaBookmark> =
         withContext(dispatchers.io) {
             bookmarkDao.getForMediaSync(mediaId).map { it.toDomain() }
         }
@@ -233,7 +385,7 @@ class MediaLibraryRepository @Inject constructor(
     suspend fun addBookmark(mediaId: String, positionMs: Long, label: String): Long =
         withContext(dispatchers.io) {
             bookmarkDao.insert(
-                com.apexmedia.player.core.database.MediaBookmarkEntity(
+                MediaBookmarkEntity(
                     mediaId = mediaId,
                     positionMs = positionMs.coerceAtLeast(0L),
                     label = label.trim().ifBlank { "Bookmark ${FormatUtils.formatDuration(positionMs)}" },
@@ -246,13 +398,13 @@ class MediaLibraryRepository @Inject constructor(
         bookmarkDao.deleteById(bookmarkId)
     }
 
-    fun observeSavedStreams(): Flow<List<com.apexmedia.player.core.model.SavedStream>> =
+    fun observeSavedStreams(): Flow<List<SavedStream>> =
         savedStreamDao.observeAll().map { rows -> rows.map { it.toDomain() } }
 
     suspend fun saveStream(url: String, title: String, category: String = "Stream"): Long =
         withContext(dispatchers.io) {
             savedStreamDao.upsert(
-                com.apexmedia.player.core.database.SavedStreamEntity(
+                SavedStreamEntity(
                     url = url.trim(),
                     title = title.trim().ifBlank { url.substringAfterLast('/').ifBlank { "Live Stream" } },
                     category = category.trim().ifBlank { "Stream" },
@@ -407,6 +559,62 @@ class MediaLibraryRepository @Inject constructor(
     }
 
     companion object {
+        private val LOSSLESS_EXTENSIONS = setOf("flac", "alac", "wav", "aiff", "dsf", "wv", "ape")
+
+        fun isLosslessAudio(item: MediaItem): Boolean {
+            if (item.mediaType != MediaType.AUDIO) return false
+            val ext = item.displayName.substringAfterLast('.', "").lowercase()
+            return ext in LOSSLESS_EXTENSIONS ||
+                item.mimeType.contains("flac", ignoreCase = true) ||
+                item.mimeType.contains("wav", ignoreCase = true) ||
+                item.mimeType.contains("alac", ignoreCase = true)
+        }
+
+        fun filterSmartPlaylist(items: List<MediaItem>, kind: SmartPlaylistKind): List<MediaItem> = when (kind) {
+            SmartPlaylistKind.LOSSLESS_AUDIO -> items.filter { isLosslessAudio(it) }.sortedBy { it.title.lowercase() }
+            SmartPlaylistKind.FEATURE_MOVIES -> items.filter {
+                it.mediaType == MediaType.VIDEO && it.durationMs >= 45 * 60_000L
+            }.sortedByDescending { it.durationMs }
+            SmartPlaylistKind.UNWATCHED_VIDEOS -> items.filter {
+                it.mediaType == MediaType.VIDEO && it.playCount == 0 && !it.isCompleted
+            }.sortedByDescending { it.dateAddedSec }
+            SmartPlaylistKind.SHORT_CLIPS -> items.filter {
+                it.mediaType == MediaType.VIDEO && it.durationMs in 1L..(5 * 60_000L)
+            }.sortedByDescending { it.dateAddedSec }
+            SmartPlaylistKind.TOP_PLAYED -> items.filter { it.playCount > 0 }
+                .sortedWith(compareByDescending<MediaItem> { it.playCount }.thenByDescending { it.lastPlayedAtMs })
+                .take(50)
+            SmartPlaylistKind.RECENTLY_ADDED -> items.sortedByDescending { it.dateAddedSec }.take(50)
+        }
+
+        fun computeLibraryInsights(items: List<MediaItem>): LibraryInsights {
+            val videos = items.filter { it.mediaType == MediaType.VIDEO }
+            val audio = items.filter { it.mediaType == MediaType.AUDIO }
+            val topArtist = audio
+                .filter { it.artist.isNotBlank() && it.artist != "Unknown Artist" }
+                .groupBy { it.artist }
+                .maxByOrNull { (_, list) -> list.sumOf { it.playCount.coerceAtLeast(1) } }
+                ?.key
+            val topGenre = audio
+                .filter { it.genre.isNotBlank() && it.genre != "Unknown Genre" }
+                .groupBy { it.genre }
+                .maxByOrNull { (_, list) -> list.size }
+                ?.key
+            return LibraryInsights(
+                totalVideos = videos.size,
+                totalAudio = audio.size,
+                totalStorageBytes = items.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+                totalWatchTimeMs = items.sumOf {
+                    if (it.isCompleted) it.durationMs * it.playCount.coerceAtLeast(1)
+                    else it.resumePositionMs + (it.durationMs * (it.playCount - 1).coerceAtLeast(0))
+                },
+                losslessTrackCount = audio.count { isLosslessAudio(it) },
+                uhd4kVideoCount = videos.count { it.width >= 3840 || it.height >= 2160 },
+                topArtist = topArtist,
+                topGenre = topGenre
+            )
+        }
+
         fun sortMedia(items: List<MediaItem>, order: SortOrder): List<MediaItem> = when (order) {
             SortOrder.NAME_ASC -> items.sortedBy { it.title.lowercase() }
             SortOrder.NAME_DESC -> items.sortedByDescending { it.title.lowercase() }

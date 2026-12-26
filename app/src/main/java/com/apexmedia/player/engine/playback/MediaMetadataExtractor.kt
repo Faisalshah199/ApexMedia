@@ -46,6 +46,19 @@ class MediaMetadataExtractor @Inject constructor(
 
     suspend fun extractArtwork(item: MediaItem): Bitmap? = withContext(dispatchers.io) {
         artworkCache.get(item.id)?.let { return@withContext it }
+
+        // Check user-edited offline cover art first
+        item.artworkUri?.takeIf { it.startsWith("file://") }?.let { artUri ->
+            val customFile = runCatching { File(Uri.parse(artUri).path ?: "") }.getOrNull()
+            if (customFile != null && customFile.exists()) {
+                val bmp = runCatching { BitmapFactory.decodeFile(customFile.absolutePath) }.getOrNull()
+                if (bmp != null) {
+                    artworkCache.put(item.id, bmp)
+                    return@withContext bmp
+                }
+            }
+        }
+
         if (FormatUtils.isNetworkStreamUri(item.uri)) return@withContext null
 
         val bitmap = runCatching {
@@ -69,12 +82,55 @@ class MediaMetadataExtractor @Inject constructor(
         bitmap
     }
 
+    private val diskThumbDir: File by lazy {
+        File(context.cacheDir, "apex_thumbs").apply { mkdirs() }
+    }
+
+    private fun diskThumbFileFor(item: MediaItem): File {
+        val key = "${item.id}_${item.dateModifiedSec}".hashCode().toUInt().toString(16)
+        return File(diskThumbDir, "$key.webp")
+    }
+
+    private fun saveThumbToDisk(file: File, bitmap: Bitmap) {
+        runCatching {
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            FileOutputStream(file).use { out ->
+                bitmap.compress(format, 76, out)
+            }
+            pruneDiskThumbCacheIfNeeded()
+        }
+    }
+
+    private fun pruneDiskThumbCacheIfNeeded() {
+        val files = diskThumbDir.listFiles() ?: return
+        if (files.size > 160) {
+            files.sortedBy { it.lastModified() }
+                .take(files.size - 120)
+                .forEach { runCatching { it.delete() } }
+        }
+    }
+
     /**
-     * Lightweight downscaled thumbnail for video grids, continue-watching cards, and music rows.
+     * Lightweight downscaled thumbnail with persistent WebP disk cache so each media file
+     * decodes once ever across launches for minimal CPU/battery usage.
      */
     suspend fun extractCardThumbnail(item: MediaItem): Bitmap? = withContext(dispatchers.io) {
         thumbnailCache.get(item.id)?.let { return@withContext it }
         if (FormatUtils.isNetworkStreamUri(item.uri)) return@withContext null
+
+        val diskFile = diskThumbFileFor(item)
+        if (diskFile.exists() && diskFile.length() > 0L) {
+            val cached = runCatching { BitmapFactory.decodeFile(diskFile.absolutePath) }.getOrNull()
+            if (cached != null) {
+                thumbnailCache.put(item.id, cached)
+                return@withContext cached
+            }
+        }
 
         val thumb = runCatching {
             val uri = Uri.parse(item.uri)
@@ -106,6 +162,7 @@ class MediaMetadataExtractor @Inject constructor(
 
         if (thumb != null) {
             thumbnailCache.put(item.id, thumb)
+            saveThumbToDisk(diskFile, thumb)
         }
         thumb
     }
@@ -141,6 +198,62 @@ class MediaMetadataExtractor @Inject constructor(
             }
             frame
         }
+
+    /**
+     * Multi-frame storyboard filmstrip centered around [centerMs] using a single MediaMetadataRetriever
+     * session for fast, low-battery timeline scrubbing previews.
+     */
+    suspend fun extractStoryboardStrip(
+        uriString: String,
+        centerMs: Long,
+        durationMs: Long,
+        count: Int = 5
+    ): List<Pair<Long, Bitmap?>> = withContext(dispatchers.io) {
+        if (FormatUtils.isNetworkStreamUri(uriString) || durationMs <= 0L) return@withContext emptyList()
+        val safeCount = count.coerceIn(3, 7)
+        val half = safeCount / 2
+        val stepMs = (durationMs / 40L).coerceIn(2_000L, 15_000L)
+        val timestamps = (-half..half).map { offset ->
+            (centerMs + offset * stepMs).coerceIn(0L, durationMs)
+        }
+
+        val results = ArrayList<Pair<Long, Bitmap?>>(safeCount)
+        var retriever: MediaMetadataRetriever? = null
+        try {
+            for (ts in timestamps) {
+                val bucketSec = (ts / 1000L).coerceAtLeast(0L)
+                val cacheKey = "sb_${uriString.hashCode()}_$bucketSec"
+                val cached = scrubFrameCache.get(cacheKey)
+                if (cached != null) {
+                    results.add(ts to cached)
+                    continue
+                }
+                if (retriever == null) {
+                    retriever = MediaMetadataRetriever().apply {
+                        setDataSource(context, Uri.parse(uriString))
+                    }
+                }
+                val bmp = runCatching {
+                    val raw = retriever?.getFrameAtTime(
+                        bucketSec * 1_000_000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    ) ?: return@runCatching null
+                    Bitmap.createScaledBitmap(raw, 160, 90, true).also { scaled ->
+                        if (scaled !== raw) raw.recycle()
+                    }
+                }.getOrNull()
+                if (bmp != null) {
+                    scrubFrameCache.put(cacheKey, bmp)
+                }
+                results.add(ts to bmp)
+            }
+        } catch (_: Throwable) {
+            // Best-effort preview strip; fall back gracefully
+        } finally {
+            runCatching { retriever?.release() }
+        }
+        results
+    }
 
     /**
      * Captures the exact full-resolution frame at [positionMs] and saves a PNG to Pictures/ApexMedia.
@@ -202,6 +315,19 @@ class MediaMetadataExtractor @Inject constructor(
         }
 
     suspend fun loadLyricsForMedia(item: MediaItem): LyricsDocument? = withContext(dispatchers.io) {
+        // 1. Check user-edited offline lyrics saved in app files
+        val customLyricsFile = File(
+            File(context.filesDir, "custom_lyrics"),
+            "${item.id.hashCode().toUInt().toString(16)}.lrc"
+        )
+        if (customLyricsFile.exists() && customLyricsFile.canRead()) {
+            val customContent = runCatching { customLyricsFile.readText(Charsets.UTF_8) }.getOrNull()
+            if (!customContent.isNullOrBlank()) {
+                return@withContext LrcLyricsParser.parse(customContent)
+            }
+        }
+
+        // 2. Check adjacent .lrc / .txt sidecar beside file:// media
         val uri = runCatching { Uri.parse(item.uri) }.getOrNull() ?: return@withContext null
         if (uri.scheme == "file" && uri.path != null) {
             val mediaFile = File(uri.path!!)
@@ -220,6 +346,11 @@ class MediaMetadataExtractor @Inject constructor(
             }
         }
         null
+    }
+
+    fun invalidateMediaCache(mediaId: String) {
+        artworkCache.remove(mediaId)
+        thumbnailCache.remove(mediaId)
     }
 
     fun clearScrubCache() {

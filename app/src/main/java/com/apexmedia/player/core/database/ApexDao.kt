@@ -98,6 +98,28 @@ interface MediaDao {
 
     @Query("UPDATE media_items SET title = :newTitle, displayName = :newDisplayName, uri = :newUri WHERE id = :id")
     suspend fun updateRenamedItem(id: String, newTitle: String, newDisplayName: String, newUri: String)
+
+    @Query(
+        """
+        UPDATE media_items
+        SET title = :title,
+            artist = :artist,
+            album = :album,
+            genre = :genre,
+            year = :year,
+            artworkUri = :artworkUri
+        WHERE id = :id
+        """
+    )
+    suspend fun updateMetadata(
+        id: String,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String,
+        year: Int,
+        artworkUri: String?
+    )
 }
 
 @Dao
@@ -107,6 +129,9 @@ interface TrackPreferencesDao {
 
     @Query("SELECT * FROM track_preferences WHERE mediaId = :mediaId LIMIT 1")
     suspend fun get(mediaId: String): TrackPreferencesEntity?
+
+    @Query("SELECT * FROM track_preferences")
+    suspend fun getAllSync(): List<TrackPreferencesEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: TrackPreferencesEntity)
@@ -164,6 +189,9 @@ interface PlaylistDao {
         """
     )
     suspend fun getTracksForPlaylistSync(playlistId: Long): List<MediaItemEntity>
+
+    @Query("SELECT * FROM playlists ORDER BY createdAtMs DESC")
+    suspend fun getAllPlaylistsSync(): List<PlaylistEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
@@ -230,6 +258,9 @@ interface BookmarkDao {
     @Query("SELECT * FROM media_bookmarks WHERE mediaId = :mediaId ORDER BY positionMs ASC")
     suspend fun getForMediaSync(mediaId: String): List<MediaBookmarkEntity>
 
+    @Query("SELECT * FROM media_bookmarks ORDER BY createdAtMs ASC")
+    suspend fun getAllSync(): List<MediaBookmarkEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(bookmark: MediaBookmarkEntity): Long
 
@@ -245,9 +276,81 @@ interface SavedStreamDao {
     @Query("SELECT * FROM saved_streams ORDER BY createdAtMs DESC")
     fun observeAll(): Flow<List<SavedStreamEntity>>
 
+    @Query("SELECT * FROM saved_streams ORDER BY createdAtMs DESC")
+    suspend fun getAllSync(): List<SavedStreamEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(stream: SavedStreamEntity): Long
 
     @Query("DELETE FROM saved_streams WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface SeriesSkipRuleDao {
+    @Query("SELECT * FROM series_skip_rules")
+    fun observeAll(): Flow<List<SeriesSkipRuleEntity>>
+
+    @Query("SELECT * FROM series_skip_rules")
+    suspend fun getAllSync(): List<SeriesSkipRuleEntity>
+
+    @Query("SELECT * FROM series_skip_rules WHERE folderKey = :folderKey LIMIT 1")
+    suspend fun getByFolderKey(folderKey: String): SeriesSkipRuleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: SeriesSkipRuleEntity)
+
+    @Query("DELETE FROM series_skip_rules WHERE folderKey = :folderKey")
+    suspend fun deleteByFolderKey(folderKey: String)
+}
+
+@Dao
+interface VaultDao {
+    @Query("SELECT * FROM vault_entries ORDER BY lockedAtMs DESC")
+    fun observeAll(): Flow<List<VaultEntryEntity>>
+
+    @Query("SELECT * FROM vault_entries")
+    suspend fun getAllSync(): List<VaultEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: VaultEntryEntity): Long
+
+    @Query("DELETE FROM vault_entries WHERE targetPath = :targetPath")
+    suspend fun deleteByTargetPath(targetPath: String)
+
+    @Query("DELETE FROM vault_entries")
+    suspend fun clearAll()
+}
+
+@Dao
+interface DeviceDspProfileDao {
+    @Query("SELECT * FROM device_dsp_profiles")
+    fun observeAll(): Flow<List<DeviceDspProfileEntity>>
+
+    @Query("SELECT * FROM device_dsp_profiles")
+    suspend fun getAllSync(): List<DeviceDspProfileEntity>
+
+    @Query("SELECT * FROM device_dsp_profiles WHERE outputRoute = :outputRoute LIMIT 1")
+    suspend fun getByRoute(outputRoute: String): DeviceDspProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DeviceDspProfileEntity)
+
+    @Query("DELETE FROM device_dsp_profiles WHERE outputRoute = :outputRoute")
+    suspend fun deleteByRoute(outputRoute: String)
+}
+
+@Dao
+interface NetworkShareDao {
+    @Query("SELECT * FROM network_shares ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<NetworkShareEntity>>
+
+    @Query("SELECT * FROM network_shares ORDER BY createdAtMs DESC")
+    suspend fun getAllSync(): List<NetworkShareEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(share: NetworkShareEntity): Long
+
+    @Query("DELETE FROM network_shares WHERE id = :id")
     suspend fun deleteById(id: Long)
 }

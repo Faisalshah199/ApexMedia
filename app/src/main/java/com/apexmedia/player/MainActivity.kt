@@ -15,8 +15,11 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,6 +31,7 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,10 +75,13 @@ class MainActivity : ComponentActivity() {
     private val libraryViewModel: LibraryViewModel by viewModels()
     private val videoPlayerViewModel: VideoPlayerViewModel by viewModels()
 
-    private var activeOverlayState = mutableStateOf(FullScreenOverlay.NONE)
+    private val activeOverlayState = mutableStateOf(FullScreenOverlay.NONE)
+    private val pendingPickedArtworkUriState = mutableStateOf<Uri?>(null)
+    private val artworkRefreshNonce = mutableIntStateOf(0)
     private var pendingDeleteIds: List<String> = emptyList()
     private var sessionControllerFuture: ListenableFuture<MediaController>? = null
     private var pipReceiverRegistered = false
+    private var batteryReceiverRegistered = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -107,6 +114,45 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val secondarySubtitleLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val label = DocumentFile.fromSingleUri(this, uri)?.name ?: uri.lastPathSegment ?: "Secondary Subtitle"
+            videoPlayerViewModel.loadSecondaryExternalSubtitleUri(uri, label)
+        }
+    }
+
+    private val customArtworkLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            pendingPickedArtworkUriState.value = uri
+        }
+    }
+
+    private val exportBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            libraryViewModel.exportBackupToUri(uri)
+        }
+    }
+
+    private val restoreBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            libraryViewModel.restoreBackupFromUri(uri)
+        }
+    }
+
     private val systemConfirmLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
@@ -127,29 +173,46 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val batteryGuardReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            refreshLowBatteryGuardState(intent)
+        }
+    }
+
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         registerPipReceiver()
+        registerBatteryGuardReceiver()
         bindMediaSessionService()
         requestScopedStoragePermissions()
         handleIncomingIntent(intent)
 
         setContent {
-            ApexMediaTheme {
+            val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
+
+            ApexMediaTheme(
+                preset = libraryState.settings.themePreset,
+                glassOpacity = libraryState.settings.glassOpacity,
+                compactDensity = libraryState.settings.compactDensity
+            ) {
                 val widthSizeClass = calculateWindowSizeClass(this).widthSizeClass
-                val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
                 val playbackState by playbackController.state.collectAsStateWithLifecycle()
                 val spectrumBands by playbackController.spectrumBands.collectAsStateWithLifecycle()
                 val videoUiState by videoPlayerViewModel.uiState.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
                 var currentArtwork by remember { mutableStateOf<Bitmap?>(null) }
 
-                // Extract embedded cover art off-thread whenever current track changes
-                LaunchedEffect(playbackState.currentItem?.id) {
+                // Extract embedded or custom offline cover art off-thread whenever current track changes
+                LaunchedEffect(playbackState.currentItem?.id, artworkRefreshNonce.intValue) {
                     val item = playbackState.currentItem
                     currentArtwork = if (item != null) metadataExtractor.extractArtwork(item) else null
+                }
+
+                // Only run audio spectrum FFT when the Audio Player UI is actively visible (0% idle CPU)
+                LaunchedEffect(activeOverlayState.value) {
+                    playbackController.setVisualizerVisible(activeOverlayState.value == FullScreenOverlay.AUDIO_PLAYER)
                 }
 
                 // Sync orientation lock with Window/Activity
@@ -180,6 +243,24 @@ class MainActivity : ComponentActivity() {
                             is LibraryEffect.LaunchShareIntent -> {
                                 runCatching {
                                     startActivity(Intent.createChooser(effect.intent, "Share Media"))
+                                }
+                            }
+                            is LibraryEffect.LaunchApkInstallIntent -> {
+                                if (!packageManager.canRequestPackageInstalls()) {
+                                    snackbarHostState.showSnackbar("Enable 'Install unknown apps' for ApexMedia, then tap Install APK.")
+                                    runCatching {
+                                        startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                Uri.parse("package:$packageName")
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    runCatching { startActivity(effect.intent) }
+                                        .onFailure { err ->
+                                            snackbarHostState.showSnackbar("Installer error: ${err.localizedMessage}")
+                                        }
                                 }
                             }
                             LibraryEffect.OpenVideoPlayer -> activeOverlayState.value = FullScreenOverlay.VIDEO_PLAYER
@@ -239,8 +320,40 @@ class MainActivity : ComponentActivity() {
                         onKeepScreenOnChanged = libraryViewModel::setKeepScreenOnVideo,
                         onRemoveSafRoot = libraryViewModel::removeSafFolder,
                         onToggleVideoGridMode = libraryViewModel::toggleVideoGridMode,
+                        onToggleSeriesGroupedView = libraryViewModel::toggleSeriesGroupedView,
+                        onPlaySmartPlaylist = libraryViewModel::playSmartPlaylist,
                         onSaveStream = libraryViewModel::saveStream,
-                        onDeleteSavedStream = libraryViewModel::deleteSavedStream
+                        onDeleteSavedStream = libraryViewModel::deleteSavedStream,
+                        onToggleAudiobookMode = playbackController::toggleAudiobookMode,
+                        onSaveDspForRoute = libraryViewModel::saveCurrentDspForRoute,
+                        onDeleteDeviceDspProfile = libraryViewModel::deleteDspProfileForRoute,
+                        onSaveMetadata = { item, title, artist, album, genre, year, artUri, lyrics ->
+                            libraryViewModel.saveOfflineMetadata(item, title, artist, album, genre, year, artUri, lyrics)
+                            artworkRefreshNonce.intValue += 1
+                        },
+                        onLockInVault = libraryViewModel::lockTargetInVault,
+                        onRemoveFromVault = libraryViewModel::removeTargetFromVault,
+                        onSetVaultUnlocked = libraryViewModel::setVaultUnlocked,
+                        onSetVaultPin = libraryViewModel::setVaultPin,
+                        onVerifyVaultPin = libraryViewModel::verifyVaultPin,
+                        onAddNetworkShare = libraryViewModel::addNetworkShare,
+                        onDeleteNetworkShare = libraryViewModel::deleteNetworkShare,
+                        onBrowseNetworkShare = libraryViewModel::browseNetworkShare,
+                        onCloseLanBrowser = libraryViewModel::closeLanBrowser,
+                        onPlayRemoteEntry = libraryViewModel::playRemoteEntry,
+                        onToggleWifiDrop = libraryViewModel::toggleWifiDropServer,
+                        onThemePresetChanged = libraryViewModel::setThemePreset,
+                        onGlassOpacityChanged = libraryViewModel::setGlassOpacity,
+                        onCompactDensityChanged = libraryViewModel::setCompactDensity,
+                        onGestureHudConfigChanged = libraryViewModel::setGestureHudConfig,
+                        onAutoFrameRateMatchChanged = libraryViewModel::setAutoFrameRateMatch,
+                        onHardwareAudioOffloadChanged = libraryViewModel::setHardwareAudioOffload,
+                        onLowBatteryGuardChanged = libraryViewModel::setLowBatteryGuard,
+                        onAudiobookAutoModeChanged = libraryViewModel::setAudiobookAutoMode,
+                        onGithubRepoChanged = libraryViewModel::setGithubUpdateRepo,
+                        onCheckForUpdate = libraryViewModel::checkForAppUpdate,
+                        onDownloadAndInstallUpdate = libraryViewModel::downloadAndInstallUpdate,
+                        onInstallReadyApk = libraryViewModel::launchReadyUpdateInstall
                     )
                 }
 
@@ -296,7 +409,16 @@ class MainActivity : ComponentActivity() {
                         onToggleMirror = videoPlayerViewModel::toggleMirror,
                         onToggleFlip = videoPlayerViewModel::toggleFlip,
                         onRotate90 = videoPlayerViewModel::rotate90,
-                        onResetTransform = videoPlayerViewModel::resetTransform
+                        onResetTransform = videoPlayerViewModel::resetTransform,
+                        onClearSecondarySubtitle = videoPlayerViewModel::clearSecondarySubtitle,
+                        onSetSecondarySubtitleDelay = videoPlayerViewModel::setSecondarySubtitleDelay,
+                        onAutoSyncSubtitle = videoPlayerViewModel::onAutoSyncSubtitle,
+                        onJumpToChapter = videoPlayerViewModel::onJumpToChapter,
+                        onSaveSeriesSkipRule = videoPlayerViewModel::saveSeriesSkipRule,
+                        onPlayUpNextNow = videoPlayerViewModel::playUpNextNow,
+                        onDismissUpNext = videoPlayerViewModel::dismissUpNext,
+                        onExportAbClip = videoPlayerViewModel::onExportAbClip,
+                        onKidsLongUnlock = videoPlayerViewModel::onKidsLockLongUnlock
                     )
                 }
 
@@ -313,6 +435,13 @@ class MainActivity : ComponentActivity() {
                     onEnterPip = ::enterVideoPipMode,
                     onPickSafFolder = { safTreeLauncher.launch(null) },
                     onPickExternalSubtitle = { externalSubtitleLauncher.launch(arrayOf("*/*")) },
+                    onPickSecondarySubtitle = { secondarySubtitleLauncher.launch(arrayOf("*/*")) },
+                    onPickCustomArtwork = { customArtworkLauncher.launch(arrayOf("image/*")) },
+                    pendingPickedArtworkUri = pendingPickedArtworkUriState.value,
+                    onClearPendingArtwork = { pendingPickedArtworkUriState.value = null },
+                    onExportBackup = { exportBackupLauncher.launch("ApexMedia_Backup.json") },
+                    onRestoreBackup = { restoreBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                    loadCustomLyricsText = libraryViewModel::loadCustomLyricsText,
                     onLibraryAction = libraryCallbacks,
                     onVideoAction = videoCallbacks,
                     metadataExtractor = metadataExtractor,
@@ -320,6 +449,17 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        playbackController.setVisualizerVisible(activeOverlayState.value == FullScreenOverlay.AUDIO_PLAYER)
+        refreshLowBatteryGuardState(null)
+    }
+
+    override fun onStop() {
+        playbackController.setVisualizerVisible(false)
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -348,6 +488,10 @@ class MainActivity : ComponentActivity() {
             runCatching { unregisterReceiver(pipActionReceiver) }
             pipReceiverRegistered = false
         }
+        if (batteryReceiverRegistered) {
+            runCatching { unregisterReceiver(batteryGuardReceiver) }
+            batteryReceiverRegistered = false
+        }
         sessionControllerFuture?.let { MediaController.releaseFuture(it) }
         sessionControllerFuture = null
         super.onDestroy()
@@ -356,6 +500,41 @@ class MainActivity : ComponentActivity() {
     private fun bindMediaSessionService() {
         val token = SessionToken(this, ComponentName(this, ApexMediaSessionService::class.java))
         sessionControllerFuture = MediaController.Builder(this, token).buildAsync()
+    }
+
+    private fun registerBatteryGuardReceiver() {
+        if (batteryReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        }
+        val sticky = runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                batteryGuardReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }.getOrNull()
+        batteryReceiverRegistered = true
+        refreshLowBatteryGuardState(sticky)
+    }
+
+    private fun refreshLowBatteryGuardState(batteryIntent: Intent?) {
+        val powerManager = getSystemService(PowerManager::class.java)
+        val isPowerSave = powerManager?.isPowerSaveMode == true
+        val sticky = batteryIntent ?: runCatching {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val levelPct = if (sticky != null) {
+            val lvl = sticky.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = sticky.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            if (lvl >= 0) (lvl * 100) / scale else 100
+        } else {
+            100
+        }
+        val isCharging = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)?.let { it != 0 } ?: false
+        playbackController.setLowBatteryMode(isPowerSave || (!isCharging && levelPct <= 15))
     }
 
     private fun requestScopedStoragePermissions() {

@@ -3,4 +3,8 @@
     <string name="app_name">ApexMedia</string>
     <string name="notification_channel_name">Media Playback</string>
     <string name="notification_channel_description">Controls for active audio and video playback</string>
+    <string name="widget_name">ApexMedia Player</string>
+    <string name="widget_default_subtitle">Tap to open library</string>
+    <string name="widget_play_pause_desc">Play or Pause</string>
+    <string name="widget_next_desc">Next</string>
 </resources>

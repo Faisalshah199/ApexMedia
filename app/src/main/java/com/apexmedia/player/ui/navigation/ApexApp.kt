@@ -1,8 +1,11 @@
 package com.apexmedia.player.ui.navigation
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,15 +15,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -41,24 +48,46 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.apexmedia.player.core.model.AudioOutputRoute
+import com.apexmedia.player.core.model.GestureHudConfig
 import com.apexmedia.player.core.model.MediaBookmark
+import com.apexmedia.player.core.model.MediaChapter
+import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
+import com.apexmedia.player.core.model.NetworkShare
+import com.apexmedia.player.core.model.SmartPlaylistKind
+import com.apexmedia.player.core.model.ThemePreset
 import com.apexmedia.player.core.model.VideoPicturePreset
 import com.apexmedia.player.core.model.VideoTransformState
 import com.apexmedia.player.engine.dsp.ApexDspAudioProcessor
+import com.apexmedia.player.engine.network.RemoteBrowseEntry
 import com.apexmedia.player.engine.playback.MediaMetadataExtractor
 import com.apexmedia.player.engine.playback.PlaybackSnapshot
+import com.apexmedia.player.engine.updater.AvailableRelease
 import com.apexmedia.player.feature.audio.AudioPlayerScreen
 import com.apexmedia.player.feature.browser.FileBrowserScreen
 import com.apexmedia.player.feature.library.LibraryUiState
@@ -72,6 +101,9 @@ import com.apexmedia.player.feature.video.VideoPlayerUiState
 import com.apexmedia.player.ui.components.AsyncMediaThumbnail
 import com.apexmedia.player.ui.theme.GlassBorder
 import com.apexmedia.player.ui.theme.SkyAccent
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class TopDestination(val label: String, val icon: ImageVector) {
     VIDEOS("Videos", Icons.Default.Movie),
@@ -105,11 +137,25 @@ fun ApexAppShell(
     onVideoAction: VideoCallbacks,
     metadataExtractor: MediaMetadataExtractor? = null,
     spectrumBands: FloatArray = FloatArray(ApexDspAudioProcessor.SPECTRUM_BAND_COUNT),
+    onPickSecondarySubtitle: () -> Unit = {},
+    onPickCustomArtwork: () -> Unit = {},
+    pendingPickedArtworkUri: Uri? = null,
+    onClearPendingArtwork: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onRestoreBackup: () -> Unit = {},
+    loadCustomLyricsText: (String) -> String = { "" },
     modifier: Modifier = Modifier
 ) {
     var selectedDest by rememberSaveable { mutableStateOf(TopDestination.VIDEOS) }
+    var isFloatingVideoVisible by rememberSaveable { mutableStateOf(false) }
     val useRail = widthSizeClass != WindowWidthSizeClass.Compact
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded
+
+    LaunchedEffect(activeOverlay, videoUiState.inPipMode) {
+        if (activeOverlay == FullScreenOverlay.VIDEO_PLAYER || videoUiState.inPipMode) {
+            isFloatingVideoVisible = false
+        }
+    }
 
     if (videoUiState.inPipMode || activeOverlay == FullScreenOverlay.VIDEO_PLAYER) {
         VideoPlayerScreen(
@@ -170,12 +216,31 @@ fun ApexAppShell(
             onToggleFlip = onVideoAction.onToggleFlip,
             onRotate90 = onVideoAction.onRotate90,
             onResetTransform = onVideoAction.onResetTransform,
+            onPickSecondarySubtitle = onPickSecondarySubtitle,
+            onClearSecondarySubtitle = onVideoAction.onClearSecondarySubtitle,
+            onSetSecondarySubtitleDelay = onVideoAction.onSetSecondarySubtitleDelay,
+            onAutoSyncSubtitle = onVideoAction.onAutoSyncSubtitle,
+            onJumpToChapter = onVideoAction.onJumpToChapter,
+            onSaveSeriesSkipRule = onVideoAction.onSaveSeriesSkipRule,
+            onPlayUpNextNow = onVideoAction.onPlayUpNextNow,
+            onDismissUpNext = onVideoAction.onDismissUpNext,
+            onExportAbClip = onVideoAction.onExportAbClip,
+            onKidsLongUnlock = onVideoAction.onKidsLongUnlock,
+            onMinimizeToFloating = {
+                isFloatingVideoVisible = true
+                onChangeOverlay(FullScreenOverlay.NONE)
+            },
+            onSaveDspForRoute = onLibraryAction.onSaveDspForRoute,
             modifier = modifier
         )
         return
     }
 
     if (activeOverlay == FullScreenOverlay.AUDIO_PLAYER) {
+        val currentId = playbackState.currentItem?.id
+        val customLyrics = remember(currentId) {
+            if (currentId != null) loadCustomLyricsText(currentId) else ""
+        }
         AudioPlayerScreen(
             snapshot = playbackState,
             artworkBitmap = currentArtwork,
@@ -198,18 +263,190 @@ fun ApexAppShell(
                 selectedDest = TopDestination.QUEUE
                 onChangeOverlay(FullScreenOverlay.NONE)
             },
+            onToggleAudiobookMode = onLibraryAction.onToggleAudiobookMode,
+            onSaveDspForRoute = onLibraryAction.onSaveDspForRoute,
+            onPickCustomArtwork = onPickCustomArtwork,
+            pendingPickedArtworkUri = pendingPickedArtworkUri,
+            onSaveMetadata = { item, title, artist, album, genre, year, artUri, lyrics ->
+                onLibraryAction.onSaveMetadata(item, title, artist, album, genre, year, artUri, lyrics)
+                onClearPendingArtwork()
+            },
+            initialCustomLyrics = customLyrics,
             modifier = modifier
         )
         return
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            if (!useRail) {
-                Column {
-                    if (playbackState.currentItem != null) {
+    var rootSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { rootSize = it }
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useRail) {
+                    Column {
+                        if (playbackState.currentItem != null) {
+                            MiniPlayerBar(
+                                snapshot = playbackState,
+                                metadataExtractor = metadataExtractor,
+                                onClick = {
+                                    val type = playbackState.currentItem?.mediaType
+                                    onChangeOverlay(
+                                        if (type == MediaType.VIDEO) FullScreenOverlay.VIDEO_PLAYER
+                                        else FullScreenOverlay.AUDIO_PLAYER
+                                    )
+                                },
+                                onTogglePlayPause = onVideoAction.onTogglePlayPause,
+                                onSkipNext = onVideoAction.onSkipNext,
+                                onSkipPrevious = onVideoAction.onSkipPrevious
+                            )
+                        }
+                        NavigationBar(modifier = Modifier.testTag("bottom_nav_bar")) {
+                            TopDestination.entries.forEach { dest ->
+                                NavigationBarItem(
+                                    selected = selectedDest == dest,
+                                    onClick = { selectedDest = dest },
+                                    icon = { Icon(dest.icon, contentDescription = dest.label) },
+                                    label = { Text(dest.label, maxLines = 1) },
+                                    modifier = Modifier.testTag("nav_${dest.name}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail) {
+                    NavigationRail(modifier = Modifier.testTag("adaptive_nav_rail")) {
+                        TopDestination.entries.forEach { dest ->
+                            NavigationRailItem(
+                                selected = selectedDest == dest,
+                                onClick = { selectedDest = dest },
+                                icon = { Icon(dest.icon, contentDescription = dest.label) },
+                                label = { Text(dest.label) },
+                                modifier = Modifier.testTag("rail_${dest.name}")
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    when (selectedDest) {
+                        TopDestination.VIDEOS -> VideosLibraryScreen(
+                            uiState = libraryState,
+                            isExpanded = isExpanded,
+                            metadataExtractor = metadataExtractor,
+                            onSearchChanged = onLibraryAction.onSearchChanged,
+                            onSortChanged = onLibraryAction.onSortChanged,
+                            onToggleGridMode = onLibraryAction.onToggleVideoGridMode,
+                            onToggleSeriesGroupedView = onLibraryAction.onToggleSeriesGroupedView,
+                            onPlaySmartPlaylist = onLibraryAction.onPlaySmartPlaylist,
+                            onSync = onLibraryAction.onSync,
+                            onPlayItem = onLibraryAction.onPlayItem,
+                            onPlayNext = onLibraryAction.onPlayNext,
+                            onAddToQueue = onLibraryAction.onAddToQueue,
+                            onToggleFavorite = onLibraryAction.onToggleFavorite,
+                            onOpenNetworkStream = onLibraryAction.onOpenNetworkStream,
+                            onSaveStream = onLibraryAction.onSaveStream,
+                            onDeleteSavedStream = onLibraryAction.onDeleteSavedStream
+                        )
+
+                        TopDestination.MUSIC -> MusicLibraryScreen(
+                            uiState = libraryState,
+                            metadataExtractor = metadataExtractor,
+                            onTabSelected = onLibraryAction.onMusicTabSelected,
+                            onSearchChanged = onLibraryAction.onSearchChanged,
+                            onPlayItem = onLibraryAction.onPlayItem,
+                            onPlayNext = onLibraryAction.onPlayNext,
+                            onAddToQueue = onLibraryAction.onAddToQueue,
+                            onToggleFavorite = onLibraryAction.onToggleFavorite,
+                            onCreatePlaylist = onLibraryAction.onCreatePlaylist,
+                            onDeletePlaylist = onLibraryAction.onDeletePlaylist,
+                            onAddTrackToPlaylist = onLibraryAction.onAddTrackToPlaylist,
+                            onPlayPlaylist = onLibraryAction.onPlayPlaylist
+                        )
+
+                        TopDestination.FOLDERS -> FileBrowserScreen(
+                            uiState = libraryState,
+                            onPickSafFolder = onPickSafFolder,
+                            onOpenFolder = onLibraryAction.onOpenFolder,
+                            onFilterSelected = onLibraryAction.onBrowserFilterSelected,
+                            onToggleHiddenFiles = onLibraryAction.onShowHiddenFilesChanged,
+                            onToggleSelection = onLibraryAction.onToggleSelection,
+                            onClearSelection = onLibraryAction.onClearSelection,
+                            onPlayItem = onLibraryAction.onPlayItem,
+                            onRenameItem = onLibraryAction.onRenameItem,
+                            onDeleteItems = onLibraryAction.onDeleteItems,
+                            onShareItems = onLibraryAction.onShareItems,
+                            onLockInVault = onLibraryAction.onLockInVault,
+                            onRemoveFromVault = onLibraryAction.onRemoveFromVault,
+                            onSetVaultUnlocked = onLibraryAction.onSetVaultUnlocked,
+                            onSetVaultPin = onLibraryAction.onSetVaultPin,
+                            onVerifyVaultPin = onLibraryAction.onVerifyVaultPin,
+                            onAddNetworkShare = onLibraryAction.onAddNetworkShare,
+                            onDeleteNetworkShare = onLibraryAction.onDeleteNetworkShare,
+                            onBrowseNetworkShare = onLibraryAction.onBrowseNetworkShare,
+                            onCloseLanBrowser = onLibraryAction.onCloseLanBrowser,
+                            onPlayRemoteEntry = onLibraryAction.onPlayRemoteEntry,
+                            onToggleWifiDrop = onLibraryAction.onToggleWifiDrop
+                        )
+
+                        TopDestination.QUEUE -> QueueAndHistoryScreen(
+                            snapshot = playbackState,
+                            history = libraryState.history,
+                            onPlayQueueIndex = onLibraryAction.onPlayQueueIndex,
+                            onMoveQueueItem = onLibraryAction.onMoveQueueItem,
+                            onRemoveQueueItem = onLibraryAction.onRemoveQueueItem,
+                            onToggleShuffle = onLibraryAction.onToggleShuffle,
+                            onCycleRepeat = onLibraryAction.onCycleRepeat,
+                            onSaveQueueAsPlaylist = onLibraryAction.onSaveQueueAsPlaylist,
+                            onClearHistory = onLibraryAction.onClearHistory
+                        )
+
+                        TopDestination.SETTINGS -> SettingsScreen(
+                            settings = libraryState.settings,
+                            safRoots = libraryState.safRoots,
+                            deviceDspProfiles = libraryState.deviceDspProfiles,
+                            selfUpdateState = libraryState.selfUpdateState,
+                            onOfflineOnlyChanged = onLibraryAction.onOfflineOnlyChanged,
+                            onDefaultDecoderChanged = onLibraryAction.onDefaultDecoderChanged,
+                            onDoubleTapSeekChanged = onLibraryAction.onDoubleTapSeekChanged,
+                            onResumeOnConnectChanged = onLibraryAction.onResumeOnConnectChanged,
+                            onShowHiddenFilesChanged = onLibraryAction.onShowHiddenFilesChanged,
+                            onAutoResumeVideosChanged = onLibraryAction.onAutoResumeVideosChanged,
+                            onGaplessPlaybackChanged = onLibraryAction.onGaplessPlaybackChanged,
+                            onKeepScreenOnChanged = onLibraryAction.onKeepScreenOnChanged,
+                            onRemoveSafRoot = onLibraryAction.onRemoveSafRoot,
+                            onRescanLibrary = onLibraryAction.onSync,
+                            onThemePresetChanged = onLibraryAction.onThemePresetChanged,
+                            onGlassOpacityChanged = onLibraryAction.onGlassOpacityChanged,
+                            onCompactDensityChanged = onLibraryAction.onCompactDensityChanged,
+                            onGestureHudConfigChanged = onLibraryAction.onGestureHudConfigChanged,
+                            onAutoFrameRateMatchChanged = onLibraryAction.onAutoFrameRateMatchChanged,
+                            onHardwareAudioOffloadChanged = onLibraryAction.onHardwareAudioOffloadChanged,
+                            onLowBatteryGuardChanged = onLibraryAction.onLowBatteryGuardChanged,
+                            onAudiobookAutoModeChanged = onLibraryAction.onAudiobookAutoModeChanged,
+                            onDeleteDeviceDspProfile = onLibraryAction.onDeleteDeviceDspProfile,
+                            onExportBackup = onExportBackup,
+                            onRestoreBackup = onRestoreBackup,
+                            onGithubRepoChanged = onLibraryAction.onGithubRepoChanged,
+                            onCheckForUpdate = onLibraryAction.onCheckForUpdate,
+                            onDownloadAndInstallUpdate = onLibraryAction.onDownloadAndInstallUpdate,
+                            onInstallReadyApk = onLibraryAction.onInstallReadyApk
+                        )
+                    }
+
+                    if (useRail && playbackState.currentItem != null) {
                         MiniPlayerBar(
                             snapshot = playbackState,
                             metadataExtractor = metadataExtractor,
@@ -221,92 +458,18 @@ fun ApexAppShell(
                                 )
                             },
                             onTogglePlayPause = onVideoAction.onTogglePlayPause,
-                            onSkipNext = onVideoAction.onSkipNext
-                        )
-                    }
-                    NavigationBar(modifier = Modifier.testTag("bottom_nav_bar")) {
-                        TopDestination.entries.forEach { dest ->
-                            NavigationBarItem(
-                                selected = selectedDest == dest,
-                                onClick = { selectedDest = dest },
-                                icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                label = { Text(dest.label, maxLines = 1) },
-                                modifier = Modifier.testTag("nav_${dest.name}")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    ) { innerPadding ->
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            if (useRail) {
-                NavigationRail(modifier = Modifier.testTag("adaptive_nav_rail")) {
-                    TopDestination.entries.forEach { dest ->
-                        NavigationRailItem(
-                            selected = selectedDest == dest,
-                            onClick = { selectedDest = dest },
-                            icon = { Icon(dest.icon, contentDescription = dest.label) },
-                            label = { Text(dest.label) },
-                            modifier = Modifier.testTag("rail_${dest.name}")
+                            onSkipNext = onVideoAction.onSkipNext,
+                            onSkipPrevious = onVideoAction.onSkipPrevious,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(12.dp)
                         )
                     }
                 }
-            }
 
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                when (selectedDest) {
-                    TopDestination.VIDEOS -> VideosLibraryScreen(
-                        uiState = libraryState,
-                        isExpanded = isExpanded,
-                        metadataExtractor = metadataExtractor,
-                        onSearchChanged = onLibraryAction.onSearchChanged,
-                        onSortChanged = onLibraryAction.onSortChanged,
-                        onToggleGridMode = onLibraryAction.onToggleVideoGridMode,
-                        onSync = onLibraryAction.onSync,
-                        onPlayItem = onLibraryAction.onPlayItem,
-                        onPlayNext = onLibraryAction.onPlayNext,
-                        onAddToQueue = onLibraryAction.onAddToQueue,
-                        onToggleFavorite = onLibraryAction.onToggleFavorite,
-                        onOpenNetworkStream = onLibraryAction.onOpenNetworkStream,
-                        onSaveStream = onLibraryAction.onSaveStream,
-                        onDeleteSavedStream = onLibraryAction.onDeleteSavedStream
-                    )
-
-                    TopDestination.MUSIC -> MusicLibraryScreen(
-                        uiState = libraryState,
-                        metadataExtractor = metadataExtractor,
-                        onTabSelected = onLibraryAction.onMusicTabSelected,
-                        onSearchChanged = onLibraryAction.onSearchChanged,
-                        onPlayItem = onLibraryAction.onPlayItem,
-                        onPlayNext = onLibraryAction.onPlayNext,
-                        onAddToQueue = onLibraryAction.onAddToQueue,
-                        onToggleFavorite = onLibraryAction.onToggleFavorite,
-                        onCreatePlaylist = onLibraryAction.onCreatePlaylist,
-                        onDeletePlaylist = onLibraryAction.onDeletePlaylist,
-                        onAddTrackToPlaylist = onLibraryAction.onAddTrackToPlaylist,
-                        onPlayPlaylist = onLibraryAction.onPlayPlaylist
-                    )
-
-                    TopDestination.FOLDERS -> FileBrowserScreen(
-                        uiState = libraryState,
-                        onPickSafFolder = onPickSafFolder,
-                        onOpenFolder = onLibraryAction.onOpenFolder,
-                        onFilterSelected = onLibraryAction.onBrowserFilterSelected,
-                        onToggleHiddenFiles = onLibraryAction.onShowHiddenFilesChanged,
-                        onToggleSelection = onLibraryAction.onToggleSelection,
-                        onClearSelection = onLibraryAction.onClearSelection,
-                        onPlayItem = onLibraryAction.onPlayItem,
-                        onRenameItem = onLibraryAction.onRenameItem,
-                        onDeleteItems = onLibraryAction.onDeleteItems,
-                        onShareItems = onLibraryAction.onShareItems
-                    )
-
-                    TopDestination.QUEUE -> QueueAndHistoryScreen(
+                if (isExpanded && selectedDest != TopDestination.QUEUE) {
+                    VerticalDivider()
+                    QueueAndHistoryScreen(
                         snapshot = playbackState,
                         history = libraryState.history,
                         onPlayQueueIndex = onLibraryAction.onPlayQueueIndex,
@@ -315,61 +478,130 @@ fun ApexAppShell(
                         onToggleShuffle = onLibraryAction.onToggleShuffle,
                         onCycleRepeat = onLibraryAction.onCycleRepeat,
                         onSaveQueueAsPlaylist = onLibraryAction.onSaveQueueAsPlaylist,
-                        onClearHistory = onLibraryAction.onClearHistory
-                    )
-
-                    TopDestination.SETTINGS -> SettingsScreen(
-                        settings = libraryState.settings,
-                        safRoots = libraryState.safRoots,
-                        onOfflineOnlyChanged = onLibraryAction.onOfflineOnlyChanged,
-                        onDefaultDecoderChanged = onLibraryAction.onDefaultDecoderChanged,
-                        onDoubleTapSeekChanged = onLibraryAction.onDoubleTapSeekChanged,
-                        onResumeOnConnectChanged = onLibraryAction.onResumeOnConnectChanged,
-                        onShowHiddenFilesChanged = onLibraryAction.onShowHiddenFilesChanged,
-                        onAutoResumeVideosChanged = onLibraryAction.onAutoResumeVideosChanged,
-                        onGaplessPlaybackChanged = onLibraryAction.onGaplessPlaybackChanged,
-                        onKeepScreenOnChanged = onLibraryAction.onKeepScreenOnChanged,
-                        onRemoveSafRoot = onLibraryAction.onRemoveSafRoot,
-                        onRescanLibrary = onLibraryAction.onSync
-                    )
-                }
-
-                if (useRail && playbackState.currentItem != null) {
-                    MiniPlayerBar(
-                        snapshot = playbackState,
-                        metadataExtractor = metadataExtractor,
-                        onClick = {
-                            val type = playbackState.currentItem?.mediaType
-                            onChangeOverlay(
-                                if (type == MediaType.VIDEO) FullScreenOverlay.VIDEO_PLAYER
-                                else FullScreenOverlay.AUDIO_PLAYER
-                            )
-                        },
-                        onTogglePlayPause = onVideoAction.onTogglePlayPause,
-                        onSkipNext = onVideoAction.onSkipNext,
+                        onClearHistory = onLibraryAction.onClearHistory,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(12.dp)
+                            .width(340.dp)
+                            .fillMaxHeight()
+                            .testTag("tablet_split_queue_pane")
                     )
                 }
             }
+        }
 
-            if (isExpanded && selectedDest != TopDestination.QUEUE) {
-                VerticalDivider()
-                QueueAndHistoryScreen(
-                    snapshot = playbackState,
-                    history = libraryState.history,
-                    onPlayQueueIndex = onLibraryAction.onPlayQueueIndex,
-                    onMoveQueueItem = onLibraryAction.onMoveQueueItem,
-                    onRemoveQueueItem = onLibraryAction.onRemoveQueueItem,
-                    onToggleShuffle = onLibraryAction.onToggleShuffle,
-                    onCycleRepeat = onLibraryAction.onCycleRepeat,
-                    onSaveQueueAsPlaylist = onLibraryAction.onSaveQueueAsPlaylist,
-                    onClearHistory = onLibraryAction.onClearHistory,
-                    modifier = Modifier
-                        .width(340.dp)
-                        .fillMaxHeight()
-                        .testTag("tablet_split_queue_pane")
+        // Draggable Floating In-App Mini Video Window
+        if (isFloatingVideoVisible && playbackState.currentItem?.mediaType == MediaType.VIDEO) {
+            FloatingMiniVideoWindow(
+                snapshot = playbackState,
+                exoPlayerProvider = exoPlayerProvider,
+                containerSize = rootSize,
+                onExpand = {
+                    isFloatingVideoVisible = false
+                    onChangeOverlay(FullScreenOverlay.VIDEO_PLAYER)
+                },
+                onTogglePlayPause = onVideoAction.onTogglePlayPause,
+                onClose = {
+                    isFloatingVideoVisible = false
+                    if (playbackState.isPlaying) {
+                        onVideoAction.onTogglePlayPause()
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun FloatingMiniVideoWindow(
+    snapshot: PlaybackSnapshot,
+    exoPlayerProvider: () -> ExoPlayer,
+    containerSize: IntSize,
+    onExpand: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onClose: () -> Unit
+) {
+    val density = LocalDensity.current
+    val widthPx = with(density) { 196.dp.toPx() }
+    val heightPx = with(density) { 112.dp.toPx() }
+    val marginPx = with(density) { 14.dp.toPx() }
+
+    var offsetX by remember { mutableFloatStateOf(marginPx) }
+    var offsetY by remember { mutableFloatStateOf(marginPx * 4f) }
+
+    val maxX = (containerSize.width - widthPx - marginPx).coerceAtLeast(marginPx)
+    val maxY = (containerSize.height - heightPx - marginPx * 6f).coerceAtLeast(marginPx)
+
+    Surface(
+        modifier = Modifier
+            .offset {
+                IntOffset(
+                    offsetX.coerceIn(marginPx, maxX).roundToInt(),
+                    offsetY.coerceIn(marginPx, maxY).roundToInt()
+                )
+            }
+            .size(width = 196.dp, height = 112.dp)
+            .pointerInput(containerSize) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    offsetX = (offsetX + dragAmount.x).coerceIn(marginPx, maxX)
+                    offsetY = (offsetY + dragAmount.y).coerceIn(marginPx, maxY)
+                }
+            }
+            .clickable(onClick = onExpand)
+            .testTag("floating_mini_video"),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Black,
+        border = BorderStroke(1.dp, GlassBorder),
+        shadowElevation = 12.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        player = exoPlayerProvider()
+                    }
+                },
+                update = { view ->
+                    val current = exoPlayerProvider()
+                    if (view.player !== current) {
+                        view.player = current
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(14.dp))
+            )
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(999.dp)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onExpand, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.OpenInFull, contentDescription = "Expand Video", tint = Color.White, modifier = Modifier.size(15.dp))
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close Floating Video", tint = Color.White, modifier = Modifier.size(15.dp))
+                }
+            }
+
+            IconButton(
+                onClick = onTogglePlayPause,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(30.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
+                    tint = SkyAccent,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -383,17 +615,48 @@ private fun MiniPlayerBar(
     onClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSkipPrevious: () -> Unit = {}
 ) {
     val item = snapshot.currentItem ?: return
     val progress = if (snapshot.durationMs > 0L) {
         (snapshot.positionMs.toFloat() / snapshot.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
+            .pointerInput(item.id) {
+                detectDragGestures(
+                    onDragStart = {
+                        dragX = 0f
+                        dragY = 0f
+                    },
+                    onDragCancel = {
+                        dragX = 0f
+                        dragY = 0f
+                    },
+                    onDragEnd = {
+                        if (abs(dragY) > abs(dragX) && dragY < -42f) {
+                            onClick()
+                        } else if (abs(dragX) > abs(dragY) && dragX < -64f) {
+                            onSkipNext()
+                        } else if (abs(dragX) > abs(dragY) && dragX > 64f) {
+                            onSkipPrevious()
+                        }
+                        dragX = 0f
+                        dragY = 0f
+                    },
+                    onDrag = { _, dragAmount ->
+                        dragX += dragAmount.x
+                        dragY += dragAmount.y
+                    }
+                )
+            }
             .clickable(onClick = onClick)
             .testTag("mini_player_bar"),
         shape = RoundedCornerShape(16.dp),
@@ -402,8 +665,22 @@ private fun MiniPlayerBar(
         tonalElevation = 8.dp
     ) {
         Column {
+            // Subtle gesture pill handle (swipe up to expand, left/right to skip)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(32.dp)
+                        .height(3.dp)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
+                )
+            }
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -451,9 +728,9 @@ data class LibraryCallbacks(
     val onSearchChanged: (String) -> Unit,
     val onSortChanged: (com.apexmedia.player.core.model.SortOrder) -> Unit,
     val onSync: () -> Unit,
-    val onPlayItem: (com.apexmedia.player.core.model.MediaItem, List<com.apexmedia.player.core.model.MediaItem>) -> Unit,
-    val onPlayNext: (com.apexmedia.player.core.model.MediaItem) -> Unit,
-    val onAddToQueue: (com.apexmedia.player.core.model.MediaItem) -> Unit,
+    val onPlayItem: (MediaItem, List<MediaItem>) -> Unit,
+    val onPlayNext: (MediaItem) -> Unit,
+    val onAddToQueue: (MediaItem) -> Unit,
     val onToggleFavorite: (String) -> Unit,
     val onOpenNetworkStream: (String, String?) -> Unit,
     val onMusicTabSelected: (com.apexmedia.player.feature.library.MusicTab) -> Unit,
@@ -465,9 +742,9 @@ data class LibraryCallbacks(
     val onBrowserFilterSelected: (com.apexmedia.player.feature.library.BrowserFilter) -> Unit,
     val onToggleSelection: (String) -> Unit,
     val onClearSelection: () -> Unit,
-    val onRenameItem: (com.apexmedia.player.core.model.MediaItem, String) -> Unit,
-    val onDeleteItems: (List<com.apexmedia.player.core.model.MediaItem>) -> Unit,
-    val onShareItems: (List<com.apexmedia.player.core.model.MediaItem>) -> Unit,
+    val onRenameItem: (MediaItem, String) -> Unit,
+    val onDeleteItems: (List<MediaItem>) -> Unit,
+    val onShareItems: (List<MediaItem>) -> Unit,
     val onPlayQueueIndex: (Int) -> Unit,
     val onMoveQueueItem: (Int, Int) -> Unit,
     val onRemoveQueueItem: (Int) -> Unit,
@@ -488,8 +765,37 @@ data class LibraryCallbacks(
     val onKeepScreenOnChanged: (Boolean) -> Unit,
     val onRemoveSafRoot: (String) -> Unit,
     val onToggleVideoGridMode: () -> Unit = {},
+    val onToggleSeriesGroupedView: () -> Unit = {},
+    val onPlaySmartPlaylist: (SmartPlaylistKind) -> Unit = {},
     val onSaveStream: (String, String) -> Unit = { _, _ -> },
-    val onDeleteSavedStream: (Long) -> Unit = {}
+    val onDeleteSavedStream: (Long) -> Unit = {},
+    val onToggleAudiobookMode: () -> Unit = {},
+    val onSaveDspForRoute: (AudioOutputRoute) -> Unit = {},
+    val onDeleteDeviceDspProfile: (AudioOutputRoute) -> Unit = {},
+    val onSaveMetadata: (MediaItem, String, String, String, String, Int, Uri?, String?) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    val onLockInVault: (String, Boolean, String) -> Unit = { _, _, _ -> },
+    val onRemoveFromVault: (String) -> Unit = {},
+    val onSetVaultUnlocked: (Boolean) -> Unit = {},
+    val onSetVaultPin: (String) -> Unit = {},
+    val onVerifyVaultPin: (String) -> Boolean = { false },
+    val onAddNetworkShare: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    val onDeleteNetworkShare: (Long) -> Unit = {},
+    val onBrowseNetworkShare: (NetworkShare, String, String) -> Unit = { _, _, _ -> },
+    val onCloseLanBrowser: () -> Unit = {},
+    val onPlayRemoteEntry: (RemoteBrowseEntry) -> Unit = {},
+    val onToggleWifiDrop: () -> Unit = {},
+    val onThemePresetChanged: (ThemePreset) -> Unit = {},
+    val onGlassOpacityChanged: (Float) -> Unit = {},
+    val onCompactDensityChanged: (Boolean) -> Unit = {},
+    val onGestureHudConfigChanged: (GestureHudConfig) -> Unit = {},
+    val onAutoFrameRateMatchChanged: (Boolean) -> Unit = {},
+    val onHardwareAudioOffloadChanged: (Boolean) -> Unit = {},
+    val onLowBatteryGuardChanged: (Boolean) -> Unit = {},
+    val onAudiobookAutoModeChanged: (Boolean) -> Unit = {},
+    val onGithubRepoChanged: (String) -> Unit = {},
+    val onCheckForUpdate: () -> Unit = {},
+    val onDownloadAndInstallUpdate: (AvailableRelease) -> Unit = {},
+    val onInstallReadyApk: (File) -> Unit = {}
 )
 
 data class VideoCallbacks(
@@ -543,5 +849,14 @@ data class VideoCallbacks(
     val onToggleMirror: () -> Unit = {},
     val onToggleFlip: () -> Unit = {},
     val onRotate90: () -> Unit = {},
-    val onResetTransform: () -> Unit = {}
+    val onResetTransform: () -> Unit = {},
+    val onClearSecondarySubtitle: () -> Unit = {},
+    val onSetSecondarySubtitleDelay: (Long) -> Unit = {},
+    val onAutoSyncSubtitle: (Int) -> Unit = {},
+    val onJumpToChapter: (MediaChapter) -> Unit = {},
+    val onSaveSeriesSkipRule: (Int, Int, Boolean) -> Unit = { _, _, _ -> },
+    val onPlayUpNextNow: () -> Unit = {},
+    val onDismissUpNext: () -> Unit = {},
+    val onExportAbClip: (Boolean) -> Unit = {},
+    val onKidsLongUnlock: () -> Unit = {}
 )

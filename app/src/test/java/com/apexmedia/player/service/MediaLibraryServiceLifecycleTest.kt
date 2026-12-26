@@ -12,17 +12,13 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.apexmedia.player.core.common.DispatcherProvider
 import com.apexmedia.player.core.database.ApexDatabase
-import com.apexmedia.player.core.datastore.SettingsRepository
-import com.apexmedia.player.core.model.AppSettings
 import com.apexmedia.player.core.model.AudioFocusState
 import com.apexmedia.player.core.model.AudioOutputRoute
 import com.apexmedia.player.core.model.DecoderMode
-import com.apexmedia.player.core.model.DspConfig
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
 import com.apexmedia.player.core.model.PlaybackMode
 import com.apexmedia.player.core.model.StorageSource
-import com.apexmedia.player.core.model.SubtitleStyle
 import com.apexmedia.player.core.storage.FileOperationResult
 import com.apexmedia.player.core.storage.FileOperationsManager
 import com.apexmedia.player.core.storage.MediaStorageScanner
@@ -35,9 +31,6 @@ import com.apexmedia.player.feature.video.PlayerSheet
 import com.apexmedia.player.feature.video.VideoPlayerViewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -68,23 +61,8 @@ class MediaLibraryServiceLifecycleTest {
     private lateinit var context: Context
     private lateinit var db: ApexDatabase
     private lateinit var repository: MediaLibraryRepository
-    private lateinit var fakeSettings: InMemorySettingsRepository
+    private lateinit var fakeSettings: com.apexmedia.player.FakeSettingsRepository
     private lateinit var controller: PlaybackController
-
-    private class InMemorySettingsRepository : SettingsRepository {
-        private val flow = MutableStateFlow(AppSettings())
-        override val settings: Flow<AppSettings> = flow
-        override suspend fun updateOfflineOnlyMode(enabled: Boolean) = flow.update { it.copy(offlineOnlyMode = enabled) }
-        override suspend fun updateDefaultDecoderMode(mode: DecoderMode) = flow.update { it.copy(defaultDecoderMode = mode) }
-        override suspend fun updateDoubleTapSeekSeconds(seconds: Int) = flow.update { it.copy(doubleTapSeekSeconds = seconds) }
-        override suspend fun updateResumeOnConnect(enabled: Boolean) = flow.update { it.copy(resumeOnConnect = enabled) }
-        override suspend fun updateShowHiddenFiles(show: Boolean) = flow.update { it.copy(showHiddenFiles = show) }
-        override suspend fun updateAutoResumeVideos(enabled: Boolean) = flow.update { it.copy(autoResumeVideos = enabled) }
-        override suspend fun updateGaplessPlayback(enabled: Boolean) = flow.update { it.copy(gaplessPlayback = enabled) }
-        override suspend fun updateKeepScreenOnVideo(enabled: Boolean) = flow.update { it.copy(keepScreenOnVideo = enabled) }
-        override suspend fun updateSubtitleStyle(style: SubtitleStyle) = flow.update { it.copy(subtitleStyle = style) }
-        override suspend fun updateDspConfig(config: DspConfig) = flow.update { it.copy(dspConfig = config) }
-    }
 
     private val immediateDispatchers = object : DispatcherProvider {
         override val main: CoroutineDispatcher = Dispatchers.Unconfined
@@ -98,7 +76,7 @@ class MediaLibraryServiceLifecycleTest {
         db = Room.inMemoryDatabaseBuilder(context, ApexDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        fakeSettings = InMemorySettingsRepository()
+        fakeSettings = com.apexmedia.player.FakeSettingsRepository()
         val scanner = object : MediaStorageScanner {
             override suspend fun scanMediaStore(): List<MediaItem> = emptyList()
             override suspend fun scanSafTree(treeUri: Uri): List<MediaItem> = emptyList()
@@ -109,14 +87,8 @@ class MediaLibraryServiceLifecycleTest {
             override suspend fun deleteItems(items: List<MediaItem>) = FileOperationResult.Success(items.map { it.id })
             override fun buildShareIntent(items: List<MediaItem>): Intent? = null
         }
-        repository = MediaLibraryRepository(
-            mediaDao = db.mediaDao(),
-            trackPreferencesDao = db.trackPreferencesDao(),
-            historyDao = db.historyDao(),
-            playlistDao = db.playlistDao(),
-            safRootDao = db.safRootDao(),
-            bookmarkDao = db.bookmarkDao(),
-            savedStreamDao = db.savedStreamDao(),
+        repository = com.apexmedia.player.createTestRepository(
+            db = db,
             scanner = scanner,
             fileOps = fileOps,
             dispatchers = immediateDispatchers
@@ -127,6 +99,7 @@ class MediaLibraryServiceLifecycleTest {
             settingsRepository = fakeSettings,
             metadataExtractor = MediaMetadataExtractor(context, immediateDispatchers),
             platformAudioEffects = PlatformAudioEffectsController(),
+            clipExporter = com.apexmedia.player.engine.playback.MediaClipExporter(context, immediateDispatchers),
             dispatchers = immediateDispatchers
         )
     }

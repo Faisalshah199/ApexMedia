@@ -11,6 +11,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.apexmedia.player.core.common.DispatcherProvider
 import com.apexmedia.player.core.database.ApexDatabase
+import com.apexmedia.player.core.database.toEntity
 import com.apexmedia.player.core.datastore.SettingsRepository
 import com.apexmedia.player.core.model.AppSettings
 import com.apexmedia.player.core.model.AspectRatioMode
@@ -44,6 +45,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -127,14 +129,8 @@ class FeatureCombinationMatrixTest {
             override val io: CoroutineDispatcher = Dispatchers.Unconfined
             override val default: CoroutineDispatcher = Dispatchers.Unconfined
         }
-        repository = MediaLibraryRepository(
-            mediaDao = db.mediaDao(),
-            trackPreferencesDao = db.trackPreferencesDao(),
-            historyDao = db.historyDao(),
-            playlistDao = db.playlistDao(),
-            safRootDao = db.safRootDao(),
-            bookmarkDao = db.bookmarkDao(),
-            savedStreamDao = db.savedStreamDao(),
+        repository = com.apexmedia.player.createTestRepository(
+            db = db,
             scanner = scanner,
             fileOps = fileOps,
             dispatchers = dispatchers
@@ -611,6 +607,78 @@ class FeatureCombinationMatrixTest {
                     combination = v.joinToString(" × "),
                     status = "PASS",
                     notes = "11-dim IPOG pairwise verified (0 missing pairs)"
+                )
+            )
+        }
+    }
+
+    /**
+     * MATRIX E (24 full-Cartesian vectors — v2.0.0 Pro Power, DSP, Theme & Vault):
+     * (DSP Profile: Neutral/Offload vs MovieNightDRC vs BS2BCrossfeed) × (Battery: Normal vs LowBatteryGuard) × (Theme: OLED_BLACK vs OBSIDIAN_CINEMA) × (Vault: Locked vs Unlocked)
+     */
+    @Test
+    fun matrixE_proV2PowerDspThemeVault_24CartesianVectors() = runTest {
+        val dspProfiles = listOf("NeutralOffload", "MovieNightDRC", "BS2BCrossfeed")
+        val batteryStates = listOf("false", "true")
+        val themes = listOf(
+            com.apexmedia.player.core.model.ThemePreset.OLED_BLACK.name,
+            com.apexmedia.player.core.model.ThemePreset.OBSIDIAN_CINEMA.name
+        )
+        val vaultStates = listOf("false", "true")
+
+        val vectors = CombinatoricsGenerator.cartesianProduct(
+            listOf(dspProfiles, batteryStates, themes, vaultStates)
+        )
+        assertEquals(24, vectors.size)
+
+        // Seed one public video + one vault-locked video
+        val publicVid = sampleItem("pub_e", MediaType.VIDEO, StorageSource.MEDIA_STORE).copy(folderPath = "Movies/Public", folderName = "Public")
+        val secretVid = sampleItem("sec_e", MediaType.VIDEO, StorageSource.MEDIA_STORE).copy(folderPath = "Movies/Secret", folderName = "Secret")
+        db.mediaDao().upsertAll(
+            listOf(
+                publicVid.toEntity(),
+                secretVid.toEntity()
+            )
+        )
+        repository.lockInVault("Movies/Secret", isFolder = true, label = "Secret")
+
+        for ((idx, vec) in vectors.withIndex()) {
+            val tag = "MATRIX-E-${"%02d".format(idx + 1)}"
+            val dspMode = vec[0]
+            val lowBattery = vec[1].toBoolean()
+            val theme = com.apexmedia.player.core.model.ThemePreset.valueOf(vec[2])
+            val vaultUnlocked = vec[3].toBoolean()
+
+            val dspCfg = when (dspMode) {
+                "MovieNightDRC" -> DspConfig(enabled = false, drcNightMode = true)
+                "BS2BCrossfeed" -> DspConfig(enabled = false, headphoneCrossfeed = true)
+                else -> DspConfig(enabled = false)
+            }
+            val proc = ApexDspAudioProcessor()
+            proc.updateConfig(dspCfg)
+            proc.setSpectrumEnabled(!lowBattery)
+
+            val expectOffloadBypass = dspMode == "NeutralOffload"
+            assertEquals("[$tag] Offload bypass mismatch", expectOffloadBypass, proc.isDspBypassed())
+            assertEquals("[$tag] Spectrum CPU gate mismatch", !lowBattery, proc.isSpectrumEnabled())
+
+            val scheme = com.apexmedia.player.ui.theme.colorSchemeForPreset(theme)
+            if (theme == com.apexmedia.player.core.model.ThemePreset.OLED_BLACK) {
+                assertEquals("[$tag] True OLED Black must use pure #000000", com.apexmedia.player.ui.theme.TrueOledBlack, scheme.background)
+            }
+
+            repository.setVaultUnlocked(vaultUnlocked)
+            val visibleIds = repository.observeVideos(includeHidden = false).first().map { it.id }.toSet()
+            assertTrue("[$tag] Public video must always remain visible", "pub_e" in visibleIds)
+            assertEquals("[$tag] Vault video visibility mismatch", vaultUnlocked, "sec_e" in visibleIds)
+
+            recordedRows.add(
+                MatrixRow(
+                    tag = tag,
+                    matrix = "Matrix E (v2.0 Pro Power/DSP/Theme/Vault)",
+                    combination = "$dspMode × LowBat=$lowBattery × ${theme.name} × VaultUnlocked=$vaultUnlocked",
+                    status = "PASS",
+                    notes = "Offload bypass=$expectOffloadBypass, FFT=${!lowBattery}, OLED/Theme & Vault filter verified"
                 )
             )
         }

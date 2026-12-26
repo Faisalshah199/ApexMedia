@@ -153,6 +153,45 @@ data class SavedStreamEntity(
     val createdAtMs: Long
 )
 
+@Entity(tableName = "series_skip_rules")
+data class SeriesSkipRuleEntity(
+    @PrimaryKey val folderKey: String,
+    val introSkipSec: Int = 85,
+    val outroSkipSec: Int = 0,
+    val autoSkipEnabled: Boolean = false
+)
+
+@Entity(
+    tableName = "vault_entries",
+    indices = [Index(value = ["targetPath"], unique = true)]
+)
+data class VaultEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val targetPath: String, // folderPath or mediaId
+    val isFolder: Boolean,
+    val label: String,
+    val lockedAtMs: Long
+)
+
+@Entity(tableName = "device_dsp_profiles")
+data class DeviceDspProfileEntity(
+    @PrimaryKey val outputRoute: String,
+    val dspConfigJson: String
+)
+
+@Entity(
+    tableName = "network_shares",
+    indices = [Index(value = ["baseUrl"], unique = true)]
+)
+data class NetworkShareEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val protocol: String,
+    val baseUrl: String,
+    val username: String,
+    val createdAtMs: Long
+)
+
 fun MediaBookmarkEntity.toDomain() = com.apexmedia.player.core.model.MediaBookmark(
     id = id,
     mediaId = mediaId,
@@ -167,6 +206,53 @@ fun SavedStreamEntity.toDomain() = com.apexmedia.player.core.model.SavedStream(
     title = title,
     category = category,
     createdAtMs = createdAtMs
+)
+
+fun SeriesSkipRuleEntity.toDomain() = com.apexmedia.player.core.model.SeriesSkipRule(
+    folderKey = folderKey,
+    introSkipSec = introSkipSec,
+    outroSkipSec = outroSkipSec,
+    autoSkipEnabled = autoSkipEnabled
+)
+
+fun com.apexmedia.player.core.model.SeriesSkipRule.toEntity() = SeriesSkipRuleEntity(
+    folderKey = folderKey,
+    introSkipSec = introSkipSec,
+    outroSkipSec = outroSkipSec,
+    autoSkipEnabled = autoSkipEnabled
+)
+
+fun NetworkShareEntity.toDomain() = com.apexmedia.player.core.model.NetworkShare(
+    id = id,
+    name = name,
+    protocol = protocol,
+    baseUrl = baseUrl,
+    username = username,
+    createdAtMs = createdAtMs
+)
+
+fun com.apexmedia.player.core.model.NetworkShare.toEntity() = NetworkShareEntity(
+    id = id,
+    name = name,
+    protocol = protocol,
+    baseUrl = baseUrl,
+    username = username,
+    createdAtMs = createdAtMs
+)
+
+fun DeviceDspProfileEntity.toDomain(): com.apexmedia.player.core.model.DeviceDspProfile? {
+    val route = runCatching {
+        com.apexmedia.player.core.model.AudioOutputRoute.valueOf(outputRoute)
+    }.getOrNull() ?: return null
+    val cfg = runCatching {
+        prefsJson.decodeFromString<com.apexmedia.player.core.model.DspConfig>(dspConfigJson)
+    }.getOrDefault(com.apexmedia.player.core.model.DspConfig())
+    return com.apexmedia.player.core.model.DeviceDspProfile(outputRoute = route, dspConfig = cfg)
+}
+
+fun com.apexmedia.player.core.model.DeviceDspProfile.toEntity() = DeviceDspProfileEntity(
+    outputRoute = outputRoute.name,
+    dspConfigJson = prefsJson.encodeToString(dspConfig)
 )
 
 data class IndexedFileSignature(

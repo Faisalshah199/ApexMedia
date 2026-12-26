@@ -220,6 +220,12 @@ enum class EqPreset(val label: String, val gainsDb: List<Float>) {
     VOCAL("Vocal", listOf(-2.0f, -1.5f, 0f, 2.5f, 4.5f, 4.5f, 2.5f, 0.5f, -1.0f, -1.5f)),
     ELECTRONIC("Electronic", listOf(5.0f, 4.0f, 1.5f, 0f, -2.0f, 1.5f, 1.0f, 2.5f, 4.0f, 4.5f)),
     TREBLE_BOOST("Treble", listOf(0f, 0f, 0f, 0f, 0.5f, 1.5f, 3.0f, 4.5f, 5.5f, 6.0f)),
+    // AutoEQ Headphone / IEM Target Curves
+    HARMAN_TARGET("AutoEQ Harman", listOf(4.2f, 3.5f, 1.8f, -0.8f, -0.5f, 0.5f, 2.4f, 3.2f, 1.5f, 0.5f)),
+    STUDIO_REFERENCE("Studio Ref", listOf(0.5f, 0.3f, 0f, 0f, 0f, 0.2f, 0.5f, 0.4f, 0.3f, 0.2f)),
+    WARM_IEM("Warm IEM", listOf(3.5f, 3.0f, 2.0f, 1.0f, 0.5f, -0.5f, -1.0f, -0.5f, 0.5f, 0f)),
+    BASSHEAD("AutoEQ Bass", listOf(7.5f, 6.5f, 4.5f, 1.5f, -0.5f, 0f, 0.8f, 1.5f, 1.2f, 0.8f)),
+    AIRY_TREBLE("Airy Hi-Fi", listOf(1.0f, 0.5f, 0f, -0.5f, 0f, 0.5f, 1.8f, 3.5f, 4.8f, 5.5f)),
     CUSTOM("Custom", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f));
 
     companion object {
@@ -248,10 +254,14 @@ data class DspConfig(
     val virtualizerStrength: Int = 0,
     val stereoBalance: Float = 0f,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
-    val crossfadeSeconds: Int = 0
+    val crossfadeSeconds: Int = 0,
+    val drcNightMode: Boolean = false,
+    val headphoneCrossfeed: Boolean = false,
+    val skipSilence: Boolean = false,
+    val pitchSemitones: Float = 0f
 ) {
     fun withPreset(newPreset: EqPreset): DspConfig = copy(
-        enabled = newPreset != EqPreset.FLAT || bassBoostStrength > 0 || virtualizerStrength > 0 || stereoBalance != 0f,
+        enabled = newPreset != EqPreset.FLAT || bassBoostStrength > 0 || virtualizerStrength > 0 || stereoBalance != 0f || drcNightMode || headphoneCrossfeed,
         preset = newPreset,
         bands = EqPreset.defaultBands(newPreset)
     )
@@ -262,6 +272,28 @@ data class DspConfig(
             if (band.index == bandIndex) band.copy(gainDb = clamped) else band
         }
         return copy(enabled = true, preset = EqPreset.CUSTOM, bands = updated)
+    }
+
+    fun withBandQFactor(bandIndex: Int, qFactor: Float): DspConfig {
+        val clamped = qFactor.coerceIn(0.4f, 6.0f)
+        val updated = bands.map { band ->
+            if (band.index == bandIndex) band.copy(qFactor = clamped) else band
+        }
+        return copy(enabled = true, preset = EqPreset.CUSTOM, bands = updated)
+    }
+
+    fun isNeutralForOffload(): Boolean {
+        val hasActiveBand = enabled && bands.any { kotlin.math.abs(it.gainDb) > 0.05f }
+        return !hasActiveBand &&
+            kotlin.math.abs(preampDb) < 0.05f &&
+            bassBoostStrength == 0 &&
+            virtualizerStrength == 0 &&
+            kotlin.math.abs(stereoBalance) < 0.01f &&
+            !drcNightMode &&
+            !headphoneCrossfeed &&
+            !skipSilence &&
+            kotlin.math.abs(pitchSemitones) < 0.01f &&
+            crossfadeSeconds == 0
     }
 }
 
@@ -362,6 +394,94 @@ data class SavedStream(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
+@Serializable
+enum class ThemePreset(val label: String) {
+    OLED_BLACK("True OLED Black"),
+    OBSIDIAN_CINEMA("Obsidian Cinema"),
+    EMERALD_STUDIO("Emerald Studio"),
+    CRIMSON_THEATER("Crimson Theater"),
+    GOLD_ROYAL("Royal Gold"),
+    DYNAMIC_YOU("Material You")
+}
+
+@Serializable
+enum class GestureAction(val label: String) {
+    BRIGHTNESS("Brightness"),
+    VOLUME_BOOST("Volume + 200% Boost"),
+    SCRUB("Seek / Scrub"),
+    NONE("Disabled")
+}
+
+@Serializable
+data class GestureHudConfig(
+    val leftSwipeAction: GestureAction = GestureAction.BRIGHTNESS,
+    val rightSwipeAction: GestureAction = GestureAction.VOLUME_BOOST,
+    val doubleTapSeconds: Int = 10,
+    val longPressSpeed: Float = 2.0f,
+    val minimalHudMode: Boolean = false,
+    val kidsLockMode: Boolean = false
+)
+
+data class MediaChapter(
+    val index: Int,
+    val title: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
+@Serializable
+data class SeriesSkipRule(
+    val folderKey: String,
+    val introSkipSec: Int = 85,
+    val outroSkipSec: Int = 0,
+    val autoSkipEnabled: Boolean = false
+)
+
+data class SeriesGroup(
+    val seriesTitle: String,
+    val folderPath: String,
+    val episodes: List<MediaItem>,
+    val watchedCount: Int,
+    val nextUpEpisode: MediaItem?
+)
+
+@Serializable
+data class NetworkShare(
+    val id: Long = 0L,
+    val name: String,
+    val protocol: String = "WEBDAV", // WEBDAV, HTTP_INDEX
+    val baseUrl: String,
+    val username: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class DeviceDspProfile(
+    val outputRoute: AudioOutputRoute,
+    val dspConfig: DspConfig
+)
+
+enum class SmartPlaylistKind(val label: String) {
+    LOSSLESS_AUDIO("Lossless Hi-Res Audio"),
+    FEATURE_MOVIES("Feature Movies (45m+)"),
+    UNWATCHED_VIDEOS("Unwatched Videos"),
+    SHORT_CLIPS("Quick Clips (< 5m)"),
+    TOP_PLAYED("Most Played"),
+    RECENTLY_ADDED("Recently Added")
+}
+
+data class LibraryInsights(
+    val totalVideos: Int = 0,
+    val totalAudio: Int = 0,
+    val totalStorageBytes: Long = 0L,
+    val totalWatchTimeMs: Long = 0L,
+    val losslessTrackCount: Int = 0,
+    val uhd4kVideoCount: Int = 0,
+    val topArtist: String? = null,
+    val topGenre: String? = null
+)
+
+@Serializable
 data class AppSettings(
     val offlineOnlyMode: Boolean = false,
     val defaultDecoderMode: DecoderMode = DecoderMode.AUTO,
@@ -372,5 +492,15 @@ data class AppSettings(
     val gaplessPlayback: Boolean = true,
     val keepScreenOnVideo: Boolean = true,
     val subtitleStyle: SubtitleStyle = SubtitleStyle(),
-    val dspConfig: DspConfig = DspConfig()
+    val dspConfig: DspConfig = DspConfig(),
+    val themePreset: ThemePreset = ThemePreset.OBSIDIAN_CINEMA,
+    val glassOpacity: Float = 0.72f,
+    val compactDensity: Boolean = false,
+    val gestureHudConfig: GestureHudConfig = GestureHudConfig(),
+    val autoFrameRateMatch: Boolean = true,
+    val hardwareAudioOffload: Boolean = true,
+    val lowBatteryGuard: Boolean = true,
+    val audiobookAutoMode: Boolean = true,
+    val githubUpdateRepo: String = "",
+    val vaultPinHash: String? = null
 )

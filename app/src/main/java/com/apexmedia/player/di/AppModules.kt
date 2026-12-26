@@ -32,7 +32,7 @@ object DatabaseModule {
     @Singleton
     fun provideApexDatabase(@ApplicationContext context: Context): ApexDatabase =
         Room.databaseBuilder(context, ApexDatabase::class.java, ApexDatabase.DATABASE_NAME)
-            .addMigrations(ApexDatabase.MIGRATION_1_2)
+            .addMigrations(ApexDatabase.MIGRATION_1_2, ApexDatabase.MIGRATION_2_3)
             .fallbackToDestructiveMigration()
             .build()
 
@@ -56,6 +56,18 @@ object DatabaseModule {
 
     @Provides
     fun provideSavedStreamDao(db: ApexDatabase): com.apexmedia.player.core.database.SavedStreamDao = db.savedStreamDao()
+
+    @Provides
+    fun provideSeriesSkipRuleDao(db: ApexDatabase): com.apexmedia.player.core.database.SeriesSkipRuleDao = db.seriesSkipRuleDao()
+
+    @Provides
+    fun provideVaultDao(db: ApexDatabase): com.apexmedia.player.core.database.VaultDao = db.vaultDao()
+
+    @Provides
+    fun provideDeviceDspProfileDao(db: ApexDatabase): com.apexmedia.player.core.database.DeviceDspProfileDao = db.deviceDspProfileDao()
+
+    @Provides
+    fun provideNetworkShareDao(db: ApexDatabase): com.apexmedia.player.core.database.NetworkShareDao = db.networkShareDao()
 }
 
 @Module

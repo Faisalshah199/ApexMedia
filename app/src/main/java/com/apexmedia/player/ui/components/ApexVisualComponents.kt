@@ -220,20 +220,25 @@ fun AudioSpectrumVisualizer(
     secondaryColor: Color = VioletAccent,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "visualizer_pulse")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "phase"
-    )
+    val hasLiveEnergy = bands.any { it > 0.02f }
+    val phase = if (isPlaying && !hasLiveEnergy) {
+        val infiniteTransition = rememberInfiniteTransition(label = "visualizer_pulse")
+        val anim by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "phase"
+        )
+        anim
+    } else {
+        0f
+    }
 
     Canvas(modifier = modifier) {
         val count = bands.size.coerceAtLeast(16)
-        val hasLiveEnergy = bands.any { it > 0.02f }
 
         // Blend real PCM spectrum bands with subtle harmonic motion if playing an empty/synthetic test source
         val effective = FloatArray(count) { i ->

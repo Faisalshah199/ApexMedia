@@ -8,7 +8,9 @@ import androidx.lifecycle.viewModelScope
 import com.apexmedia.player.core.datastore.SettingsRepository
 import com.apexmedia.player.core.model.AspectRatioMode
 import com.apexmedia.player.core.model.DecoderMode
+import com.apexmedia.player.core.model.GestureHudConfig
 import com.apexmedia.player.core.model.MediaBookmark
+import com.apexmedia.player.core.model.MediaChapter
 import com.apexmedia.player.core.model.OrientationMode
 import com.apexmedia.player.core.model.PlaybackMode
 import com.apexmedia.player.core.model.SubtitleStyle
@@ -39,7 +41,8 @@ enum class PlayerSheet {
     DSP_EQUALIZER,
     SLEEP_TIMER,
     PICTURE_AND_TRANSFORM,
-    BOOKMARKS
+    BOOKMARKS,
+    CHAPTERS
 }
 
 data class GestureOverlayState(
@@ -48,6 +51,7 @@ data class GestureOverlayState(
     val scrubTargetMs: Long? = null,
     val scrubDeltaMs: Long = 0L,
     val scrubPreviewBitmap: Bitmap? = null,
+    val storyboardFrames: List<Pair<Long, Bitmap?>> = emptyList(),
     val doubleTapSeekLabel: String? = null,
     val zoomLabel: String? = null,
     val statusToast: String? = null
@@ -56,13 +60,17 @@ data class GestureOverlayState(
 data class VideoPlayerUiState(
     val controlsVisible: Boolean = true,
     val unlockConfirmArmed: Boolean = false,
+    val kidsLockTapCount: Int = 0,
     val activeSheet: PlayerSheet = PlayerSheet.NONE,
     val gestureOverlay: GestureOverlayState = GestureOverlayState(),
     val doubleTapSeekSeconds: Int = 10,
     val keepScreenOn: Boolean = true,
+    val gestureHudConfig: GestureHudConfig = GestureHudConfig(),
+    val autoFrameRateMatch: Boolean = true,
     val inPipMode: Boolean = false,
     val showStatsForNerds: Boolean = false,
-    val showRemainingTime: Boolean = false
+    val showRemainingTime: Boolean = false,
+    val isExportingClip: Boolean = false
 )
 
 @HiltViewModel
@@ -92,7 +100,9 @@ class VideoPlayerViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         doubleTapSeekSeconds = s.doubleTapSeekSeconds,
-                        keepScreenOn = s.keepScreenOnVideo
+                        keepScreenOn = s.keepScreenOnVideo,
+                        gestureHudConfig = s.gestureHudConfig,
+                        autoFrameRateMatch = s.autoFrameRateMatch
                     )
                 }
             }
@@ -149,20 +159,49 @@ class VideoPlayerViewModel @Inject constructor(
             it.copy(
                 controlsVisible = !nextLocked,
                 unlockConfirmArmed = false,
+                kidsLockTapCount = 0,
                 activeSheet = PlayerSheet.NONE
             )
         }
     }
 
     fun onLockButtonPressed() {
+        val isKidsLock = _uiState.value.gestureHudConfig.kidsLockMode
+        if (isKidsLock) {
+            val nextTaps = _uiState.value.kidsLockTapCount + 1
+            if (nextTaps >= 4) {
+                unlockGuardJob?.cancel()
+                playbackController.setScreenLocked(false)
+                _uiState.update {
+                    it.copy(unlockConfirmArmed = false, kidsLockTapCount = 0, controlsVisible = true)
+                }
+                scheduleAutoHideControls()
+            } else {
+                unlockGuardJob?.cancel()
+                _uiState.update { it.copy(unlockConfirmArmed = true, kidsLockTapCount = nextTaps) }
+                unlockGuardJob = viewModelScope.launch {
+                    delay(3_000L)
+                    _uiState.update { it.copy(unlockConfirmArmed = false, kidsLockTapCount = 0) }
+                }
+            }
+            return
+        }
+
         if (_uiState.value.unlockConfirmArmed) {
             unlockGuardJob?.cancel()
             playbackController.setScreenLocked(false)
-            _uiState.update { it.copy(unlockConfirmArmed = false, controlsVisible = true) }
+            _uiState.update { it.copy(unlockConfirmArmed = false, kidsLockTapCount = 0, controlsVisible = true) }
             scheduleAutoHideControls()
         } else {
             armUnlockGuard()
         }
+    }
+
+    fun onKidsLockLongUnlock() {
+        unlockGuardJob?.cancel()
+        playbackController.setScreenLocked(false)
+        _uiState.update { it.copy(unlockConfirmArmed = false, kidsLockTapCount = 0, controlsVisible = true) }
+        scheduleAutoHideControls()
     }
 
     private fun armUnlockGuard() {
@@ -170,7 +209,7 @@ class VideoPlayerViewModel @Inject constructor(
         _uiState.update { it.copy(unlockConfirmArmed = true) }
         unlockGuardJob = viewModelScope.launch {
             delay(3_000L)
-            _uiState.update { it.copy(unlockConfirmArmed = false) }
+            _uiState.update { it.copy(unlockConfirmArmed = false, kidsLockTapCount = 0) }
         }
     }
 
@@ -219,7 +258,8 @@ class VideoPlayerViewModel @Inject constructor(
     }
 
     fun onHorizontalScrubUpdate(targetMs: Long, deltaMs: Long) {
-        val clamped = targetMs.coerceIn(0L, playbackState.value.durationMs.coerceAtLeast(targetMs))
+        val duration = playbackState.value.durationMs
+        val clamped = targetMs.coerceIn(0L, duration.coerceAtLeast(targetMs))
         _uiState.update {
             it.copy(
                 gestureOverlay = it.gestureOverlay.copy(
@@ -231,10 +271,20 @@ class VideoPlayerViewModel @Inject constructor(
         val uri = playbackState.value.currentItem?.uri ?: return
         scrubPreviewJob?.cancel()
         scrubPreviewJob = viewModelScope.launch {
-            delay(40L)
+            delay(45L)
             val thumb = metadataExtractor.extractScrubPreviewFrame(uri, clamped)
+            val strip = if (!playbackState.value.isLowBatteryMode && duration > 10_000L) {
+                metadataExtractor.extractStoryboardStrip(uri, clamped, duration, count = 5)
+            } else {
+                emptyList()
+            }
             _uiState.update {
-                it.copy(gestureOverlay = it.gestureOverlay.copy(scrubPreviewBitmap = thumb))
+                it.copy(
+                    gestureOverlay = it.gestureOverlay.copy(
+                        scrubPreviewBitmap = thumb,
+                        storyboardFrames = strip
+                    )
+                )
             }
         }
     }
@@ -269,12 +319,40 @@ class VideoPlayerViewModel @Inject constructor(
     }
 
     fun onHoldSpeedBoost(active: Boolean) {
-        playbackController.setHoldSpeedBoost(active)
+        playbackController.setHoldSpeedBoost(active, customSpeed = _uiState.value.gestureHudConfig.longPressSpeed)
     }
 
     fun onSkipIntro() {
-        playbackController.skipIntro(85)
-        showToast("Skipped Intro (+85s)")
+        val sec = playbackState.value.activeSeriesSkipRule?.introSkipSec ?: 85
+        playbackController.skipIntro(sec)
+        showToast("Skipped Intro (+${sec}s)")
+    }
+
+    fun saveSeriesSkipRule(introSkipSec: Int, outroSkipSec: Int, autoSkipEnabled: Boolean) {
+        playbackController.saveSeriesSkipRuleForCurrent(introSkipSec, outroSkipSec, autoSkipEnabled)
+        showToast("Saved series skip rule (${introSkipSec}s intro)")
+    }
+
+    fun playUpNextNow() {
+        playbackController.playUpNextNow()
+    }
+
+    fun dismissUpNext() {
+        playbackController.dismissUpNext()
+    }
+
+    fun onExportAbClip(audioOnly: Boolean) {
+        if (_uiState.value.isExportingClip) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExportingClip = true) }
+            val result = playbackController.exportActiveAbClip(audioOnly = audioOnly)
+            _uiState.update { it.copy(isExportingClip = false) }
+            if (result.success) {
+                showToast("Exported lossless clip: ${result.outputName}")
+            } else {
+                showToast(result.errorMessage ?: "Clip export failed")
+            }
+        }
     }
 
     fun onCaptureScreenshot() {
@@ -297,6 +375,21 @@ class VideoPlayerViewModel @Inject constructor(
     fun onJumpToBookmark(bookmark: MediaBookmark) {
         playbackController.jumpToBookmark(bookmark)
         showToast("Jumped to ${bookmark.label}")
+    }
+
+    fun onJumpToChapter(chapter: MediaChapter) {
+        playbackController.jumpToChapter(chapter)
+        showToast("Chapter: ${chapter.title}")
+    }
+
+    fun onNextChapter() = playbackController.skipNextChapter()
+    fun onPrevChapter() = playbackController.skipPreviousChapter()
+
+    fun onAutoSyncSubtitle(cueIndex: Int) {
+        val newDelay = playbackController.autoSyncSubtitleToCue(cueIndex)
+        if (newDelay != null) {
+            showToast("Subtitles synced (${if (newDelay >= 0) "+" else ""}${newDelay}ms)")
+        }
     }
 
     fun onQuickToggleDecoder() {
@@ -367,6 +460,8 @@ class VideoPlayerViewModel @Inject constructor(
     fun setAudioDelay(ms: Long) = playbackController.setAudioDelayMs(ms)
     fun selectSubtitleTrack(id: String?) = playbackController.selectSubtitleTrack(id)
     fun setSubtitleDelay(ms: Long) = playbackController.setSubtitleDelayMs(ms)
+    fun setSecondarySubtitleDelay(ms: Long) = playbackController.setSecondarySubtitleDelayMs(ms)
+    fun clearSecondarySubtitle() = playbackController.clearSecondarySubtitle()
     fun updateSubtitleStyle(style: SubtitleStyle) = playbackController.updateSubtitleStyle(style)
     fun setVolumeBoost(percent: Int) = playbackController.setVolumeBoostPercent(percent)
     fun updateVideoTransform(t: VideoTransformState) = playbackController.updateVideoTransform(t)
@@ -379,6 +474,14 @@ class VideoPlayerViewModel @Inject constructor(
     fun loadExternalSubtitleUri(uri: Uri, label: String) {
         viewModelScope.launch {
             playbackController.loadExternalSubtitle(uri, label)
+            showToast("Loaded subtitle: $label")
+        }
+    }
+
+    fun loadSecondaryExternalSubtitleUri(uri: Uri, label: String) {
+        viewModelScope.launch {
+            playbackController.loadSecondaryExternalSubtitle(uri, label)
+            showToast("Loaded dual subtitle: $label")
         }
     }
 

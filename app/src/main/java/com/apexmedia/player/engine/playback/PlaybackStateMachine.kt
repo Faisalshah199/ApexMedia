@@ -70,6 +70,19 @@ data class PlaybackSnapshot(
     val isHoldSpeedBoostActive: Boolean = false,
     val videoTransform: com.apexmedia.player.core.model.VideoTransformState = com.apexmedia.player.core.model.VideoTransformState(),
     val bookmarks: List<com.apexmedia.player.core.model.MediaBookmark> = emptyList(),
+    // v2.0.0 Pro playback features
+    val secondarySubtitles: ParsedSubtitles? = null,
+    val secondarySubtitleTrackId: String? = null,
+    val secondarySubtitleDelayMs: Long = 0L,
+    val activeSecondarySubtitleCues: List<SubtitleCue> = emptyList(),
+    val chapters: List<com.apexmedia.player.core.model.MediaChapter> = emptyList(),
+    val activeSeriesSkipRule: com.apexmedia.player.core.model.SeriesSkipRule? = null,
+    val upNextCandidate: MediaItem? = null,
+    val upNextCountdownSec: Int? = null,
+    val isAudiobookMode: Boolean = false,
+    val isHardwareOffloadActive: Boolean = false,
+    val isLowBatteryMode: Boolean = false,
+    val activeDeviceProfileLabel: String? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val videoFrameRate: Float = 0f,
@@ -84,6 +97,9 @@ data class PlaybackSnapshot(
 
     val currentAudioDelayMs: Long
         get() = selectedAudioTrackId?.let { audioDelayByTrackMs[it] } ?: 0L
+
+    val currentChapter: com.apexmedia.player.core.model.MediaChapter?
+        get() = chapters.lastOrNull { positionMs >= it.startMs }
 
     val hasNext: Boolean
         get() = queue.isNotEmpty() && (currentIndex + 1 < queue.size || repeatMode == RepeatMode.ALL)
@@ -242,6 +258,27 @@ object QueueMath {
             panX.coerceIn(-maxPanX, maxPanX),
             panY.coerceIn(-maxPanY, maxPanY)
         )
+    }
+
+    /**
+     * Converts musician semitone pitch shift (-12..+12) to linear playback pitch ratio (0.5x..2.0x).
+     */
+    fun semitonesToPitchMultiplier(semitones: Float): Float {
+        val clamped = semitones.coerceIn(-12f, 12f).toDouble()
+        return Math.pow(2.0, clamped / 12.0).toFloat()
+    }
+
+    /**
+     * Detects long-form audio (>= 25 minutes) or Audiobook/Podcast folders & genres.
+     */
+    fun isAudiobookCandidate(item: MediaItem): Boolean {
+        if (item.mediaType != com.apexmedia.player.core.model.MediaType.AUDIO) return false
+        return item.durationMs >= 25 * 60_000L ||
+            item.folderName.contains("audiobook", ignoreCase = true) ||
+            item.folderName.contains("podcast", ignoreCase = true) ||
+            item.genre.contains("audiobook", ignoreCase = true) ||
+            item.genre.contains("podcast", ignoreCase = true) ||
+            item.genre.contains("spoken", ignoreCase = true)
     }
 }
 

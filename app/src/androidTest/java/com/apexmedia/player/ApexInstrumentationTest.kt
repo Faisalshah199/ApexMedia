@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.apexmedia.player.core.model.AppSettings
 import com.apexmedia.player.engine.playback.PlaybackSnapshot
@@ -113,8 +114,8 @@ class ApexInstrumentationTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("setting_resume_on_connect").assertIsOff()
-        composeRule.onNodeWithTag("setting_resume_on_connect").performClick()
+        composeRule.onNodeWithTag("setting_resume_on_connect").performScrollTo().assertIsOff()
+        composeRule.onNodeWithTag("setting_resume_on_connect").performScrollTo().performClick()
         assertTrue(enabled)
     }
 }

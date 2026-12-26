@@ -353,4 +353,39 @@ object SubtitleParserEngine {
         active.reverse()
         return active
     }
+
+    /**
+     * Case-insensitive substring search across parsed subtitle cues, returning (cueIndex, cue) pairs
+     * for instant Subtitle Search & Tap-to-Jump navigation.
+     */
+    fun searchCues(
+        cues: List<SubtitleCue>,
+        query: String,
+        limit: Int = 100
+    ): List<Pair<Int, SubtitleCue>> {
+        val needle = query.trim()
+        if (needle.isEmpty() || cues.isEmpty()) return emptyList()
+        val matches = ArrayList<Pair<Int, SubtitleCue>>()
+        for (i in cues.indices) {
+            if (cues[i].text.contains(needle, ignoreCase = true)) {
+                matches.add(i to cues[i])
+                if (matches.size >= limit) break
+            }
+        }
+        return matches
+    }
+
+    /**
+     * One-Tap Auto-Sync: computes the exact subtitle delay (ms) required so the cue at [cueIndex]
+     * starts cleanly at [currentPlaybackPositionMs].
+     * Remember: effectiveMs = positionMs - delayMs => delayMs = positionMs - cue.startMs.
+     */
+    fun computeAutoSyncDelayMs(
+        cues: List<SubtitleCue>,
+        currentPlaybackPositionMs: Long,
+        cueIndex: Int
+    ): Long? {
+        val target = cues.getOrNull(cueIndex) ?: return null
+        return (currentPlaybackPositionMs - target.startMs).coerceIn(-60_000L, 60_000L)
+    }
 }

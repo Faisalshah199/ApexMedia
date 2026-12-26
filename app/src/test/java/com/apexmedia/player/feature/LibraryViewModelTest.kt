@@ -7,32 +7,32 @@ import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.apexmedia.player.FakeSettingsRepository
 import com.apexmedia.player.core.common.DispatcherProvider
 import com.apexmedia.player.core.database.ApexDatabase
 import com.apexmedia.player.core.datastore.SettingsRepository
-import com.apexmedia.player.core.model.AppSettings
-import com.apexmedia.player.core.model.DecoderMode
-import com.apexmedia.player.core.model.DspConfig
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
 import com.apexmedia.player.core.model.SortOrder
 import com.apexmedia.player.core.model.StorageSource
-import com.apexmedia.player.core.model.SubtitleStyle
+import com.apexmedia.player.core.storage.BackupRestoreManager
 import com.apexmedia.player.core.storage.FileOperationResult
 import com.apexmedia.player.core.storage.FileOperationsManager
 import com.apexmedia.player.core.storage.MediaStorageScanner
+import com.apexmedia.player.core.storage.OfflineMetadataEditor
+import com.apexmedia.player.createTestRepository
 import com.apexmedia.player.data.repository.MediaLibraryRepository
 import com.apexmedia.player.engine.dsp.PlatformAudioEffectsController
+import com.apexmedia.player.engine.network.WifiDropServer
+import com.apexmedia.player.engine.playback.MediaClipExporter
 import com.apexmedia.player.engine.playback.MediaMetadataExtractor
 import com.apexmedia.player.engine.playback.PlaybackController
+import com.apexmedia.player.engine.updater.GitHubSelfUpdater
 import com.apexmedia.player.feature.library.LibraryViewModel
 import com.apexmedia.player.feature.library.MusicTab
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -56,6 +56,10 @@ class LibraryViewModelTest {
     private lateinit var controller: PlaybackController
     private lateinit var repository: MediaLibraryRepository
     private lateinit var settingsRepo: SettingsRepository
+    private lateinit var backupManager: BackupRestoreManager
+    private lateinit var metadataEditor: OfflineMetadataEditor
+    private lateinit var wifiDropServer: WifiDropServer
+    private lateinit var selfUpdater: GitHubSelfUpdater
     private val testDispatcher = UnconfinedTestDispatcher()
 
     private val dispatchers = object : DispatcherProvider {
@@ -71,20 +75,7 @@ class LibraryViewModelTest {
         db = Room.inMemoryDatabaseBuilder(context, ApexDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        val settingsFlow = MutableStateFlow(AppSettings())
-        settingsRepo = object : SettingsRepository {
-            override val settings: Flow<AppSettings> = settingsFlow
-            override suspend fun updateOfflineOnlyMode(enabled: Boolean) = settingsFlow.update { it.copy(offlineOnlyMode = enabled) }
-            override suspend fun updateDefaultDecoderMode(mode: DecoderMode) = settingsFlow.update { it.copy(defaultDecoderMode = mode) }
-            override suspend fun updateDoubleTapSeekSeconds(seconds: Int) = settingsFlow.update { it.copy(doubleTapSeekSeconds = seconds) }
-            override suspend fun updateResumeOnConnect(enabled: Boolean) = settingsFlow.update { it.copy(resumeOnConnect = enabled) }
-            override suspend fun updateShowHiddenFiles(show: Boolean) = settingsFlow.update { it.copy(showHiddenFiles = show) }
-            override suspend fun updateAutoResumeVideos(enabled: Boolean) = settingsFlow.update { it.copy(autoResumeVideos = enabled) }
-            override suspend fun updateGaplessPlayback(enabled: Boolean) = settingsFlow.update { it.copy(gaplessPlayback = enabled) }
-            override suspend fun updateKeepScreenOnVideo(enabled: Boolean) = settingsFlow.update { it.copy(keepScreenOnVideo = enabled) }
-            override suspend fun updateSubtitleStyle(style: SubtitleStyle) = settingsFlow.update { it.copy(subtitleStyle = style) }
-            override suspend fun updateDspConfig(config: DspConfig) = settingsFlow.update { it.copy(dspConfig = config) }
-        }
+        settingsRepo = FakeSettingsRepository()
         val scanner = object : MediaStorageScanner {
             override suspend fun scanMediaStore(): List<MediaItem> = listOf(
                 MediaItem(
@@ -120,30 +111,36 @@ class LibraryViewModelTest {
             override suspend fun deleteItems(items: List<MediaItem>) = FileOperationResult.Success(items.map { it.id })
             override fun buildShareIntent(items: List<MediaItem>): Intent? = Intent(Intent.ACTION_SEND)
         }
-        repository = MediaLibraryRepository(
-            mediaDao = db.mediaDao(),
-            trackPreferencesDao = db.trackPreferencesDao(),
-            historyDao = db.historyDao(),
-            playlistDao = db.playlistDao(),
-            safRootDao = db.safRootDao(),
-            bookmarkDao = db.bookmarkDao(),
-            savedStreamDao = db.savedStreamDao(),
-            scanner = scanner,
-            fileOps = fileOps,
-            dispatchers = dispatchers
-        )
+        repository = createTestRepository(db, scanner, fileOps, dispatchers)
         controller = PlaybackController(
             context = context,
             repository = repository,
             settingsRepository = settingsRepo,
             metadataExtractor = MediaMetadataExtractor(context, dispatchers),
             platformAudioEffects = PlatformAudioEffectsController(),
+            clipExporter = MediaClipExporter(context, dispatchers),
             dispatchers = dispatchers
         )
+        backupManager = BackupRestoreManager(
+            context = context,
+            settingsRepository = settingsRepo,
+            playlistDao = db.playlistDao(),
+            bookmarkDao = db.bookmarkDao(),
+            savedStreamDao = db.savedStreamDao(),
+            seriesSkipRuleDao = db.seriesSkipRuleDao(),
+            deviceDspProfileDao = db.deviceDspProfileDao(),
+            networkShareDao = db.networkShareDao(),
+            trackPreferencesDao = db.trackPreferencesDao(),
+            dispatchers = dispatchers
+        )
+        metadataEditor = OfflineMetadataEditor(context, repository, dispatchers)
+        wifiDropServer = WifiDropServer(context, dispatchers)
+        selfUpdater = GitHubSelfUpdater(context, dispatchers)
     }
 
     @After
     fun tearDown() {
+        wifiDropServer.stop()
         controller.release()
         shadowOf(Looper.getMainLooper()).idle()
         db.close()
@@ -153,7 +150,16 @@ class LibraryViewModelTest {
     @Test
     fun libraryViewModel_persistsSearchSortTabFolderAndHandlesSelection() = runTest(testDispatcher) {
         val saved = SavedStateHandle()
-        val vm = LibraryViewModel(saved, repository, settingsRepo, controller)
+        val vm = LibraryViewModel(
+            savedStateHandle = saved,
+            repository = repository,
+            settingsRepository = settingsRepo,
+            playbackController = controller,
+            backupRestoreManager = backupManager,
+            offlineMetadataEditor = metadataEditor,
+            wifiDropServer = wifiDropServer,
+            selfUpdater = selfUpdater
+        )
 
         // Sync directly through repository + ViewModel actions
         val syncReport = repository.syncAllStorage()

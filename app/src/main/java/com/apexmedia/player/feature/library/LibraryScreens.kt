@@ -32,6 +32,8 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -76,10 +79,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.apexmedia.player.core.common.FormatUtils
+import com.apexmedia.player.core.model.LibraryInsights
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
 import com.apexmedia.player.core.model.Playlist
 import com.apexmedia.player.core.model.SavedStream
+import com.apexmedia.player.core.model.SeriesGroup
+import com.apexmedia.player.core.model.SmartPlaylistKind
 import com.apexmedia.player.core.model.SortOrder
 import com.apexmedia.player.engine.playback.MediaMetadataExtractor
 import com.apexmedia.player.ui.components.AsyncMediaThumbnail
@@ -104,11 +110,14 @@ fun VideosLibraryScreen(
     modifier: Modifier = Modifier,
     metadataExtractor: MediaMetadataExtractor? = null,
     onToggleGridMode: () -> Unit = {},
+    onToggleSeriesGroupedView: () -> Unit = {},
+    onPlaySmartPlaylist: (SmartPlaylistKind) -> Unit = {},
     onSaveStream: (String, String) -> Unit = { _, _ -> },
     onDeleteSavedStream: (Long) -> Unit = {}
 ) {
     var showSortMenu by remember { mutableStateOf(false) }
     var showStreamDialog by remember { mutableStateOf(false) }
+    var showInsightsDialog by remember { mutableStateOf(false) }
     var selectedFolderChip by remember { mutableStateOf<String?>(null) }
 
     val baseDisplayed = if (uiState.searchQuery.isNotBlank()) {
@@ -125,6 +134,7 @@ fun VideosLibraryScreen(
         uiState.videos.map { it.folderName }.filter { it.isNotBlank() }.distinct().sorted()
     }
     val continueItems = uiState.continueWatching
+    val heroVideo = continueItems.firstOrNull() ?: uiState.videos.firstOrNull()
 
     Column(
         modifier = modifier
@@ -132,7 +142,7 @@ fun VideosLibraryScreen(
             .padding(horizontal = 16.dp)
             .testTag("videos_screen")
     ) {
-        // Branded Cinema Header + Grid/List + Stream + Sort + Sync
+        // Branded Cinema Header + Insights + Series Toggle + Grid/List + Stream + Sort + Sync
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -140,15 +150,31 @@ fun VideosLibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("ApexMedia", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    text = "${uiState.videos.size} Videos • ${uiState.songs.size} Audio • Offline-First",
+                    text = "${uiState.videos.size} Videos • ${uiState.songs.size} Audio • Pro Offline",
                     style = MaterialTheme.typography.labelMedium,
-                    color = SkyAccent
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { showInsightsDialog = true },
+                    modifier = Modifier.testTag("library_insights_btn")
+                ) {
+                    Icon(Icons.Default.BarChart, contentDescription = "Offline Library Insights")
+                }
+                IconButton(
+                    onClick = onToggleSeriesGroupedView,
+                    modifier = Modifier.testTag("video_series_toggle_btn")
+                ) {
+                    Icon(
+                        Icons.Default.VideoLibrary,
+                        contentDescription = "Series Grouped View",
+                        tint = if (uiState.isSeriesGroupedView) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 IconButton(
                     onClick = onToggleGridMode,
                     modifier = Modifier.testTag("video_grid_toggle_btn")
@@ -189,7 +215,7 @@ fun VideosLibraryScreen(
         OutlinedTextField(
             value = uiState.searchQuery,
             onValueChange = onSearchChanged,
-            placeholder = { Text("Instant search videos, folders, formats...") },
+            placeholder = { Text("Instant search videos, series, folders...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             shape = RoundedCornerShape(16.dp),
             singleLine = true,
@@ -199,24 +225,49 @@ fun VideosLibraryScreen(
                 .testTag("videos_search_field")
         )
 
-        if (videoFolders.size > 1 && uiState.searchQuery.isBlank()) {
+        // Smart Playlists & Folder Filter Chips
+        if (uiState.searchQuery.isBlank()) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 8.dp)
             ) {
                 item {
                     FilterChip(
-                        selected = selectedFolderChip == null,
-                        onClick = { selectedFolderChip = null },
-                        label = { Text("All Folders") }
+                        selected = !uiState.isSeriesGroupedView && selectedFolderChip == null,
+                        onClick = {
+                            selectedFolderChip = null
+                            if (uiState.isSeriesGroupedView) onToggleSeriesGroupedView()
+                        },
+                        label = { Text("All") }
                     )
                 }
-                items(videoFolders) { folder ->
+                if (uiState.seriesGroups.isNotEmpty()) {
+                    item {
+                        FilterChip(
+                            selected = uiState.isSeriesGroupedView,
+                            onClick = onToggleSeriesGroupedView,
+                            label = { Text("Series (${uiState.seriesGroups.size})") },
+                            modifier = Modifier.testTag("series_filter_chip")
+                        )
+                    }
+                }
+                items(SmartPlaylistKind.entries) { smartKind ->
                     FilterChip(
-                        selected = selectedFolderChip == folder,
-                        onClick = { selectedFolderChip = if (selectedFolderChip == folder) null else folder },
-                        label = { Text(folder) }
+                        selected = false,
+                        onClick = { onPlaySmartPlaylist(smartKind) },
+                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(smartKind.label) },
+                        modifier = Modifier.testTag("smart_playlist_${smartKind.name}")
                     )
+                }
+                if (videoFolders.size > 1) {
+                    items(videoFolders) { folder ->
+                        FilterChip(
+                            selected = selectedFolderChip == folder,
+                            onClick = { selectedFolderChip = if (selectedFolderChip == folder) null else folder },
+                            label = { Text(folder) }
+                        )
+                    }
                 }
             }
         }
@@ -230,6 +281,20 @@ fun VideosLibraryScreen(
                 title = "No local videos indexed yet",
                 subtitle = "Grant media permission, mount an SD/USB folder via SAF in Folders, or tap the Stream icon to play HLS/DASH/RTSP feeds."
             )
+        } else if (uiState.isSeriesGroupedView && uiState.seriesGroups.isNotEmpty() && uiState.searchQuery.isBlank()) {
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 104.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.testTag("series_groups_list")
+            ) {
+                items(uiState.seriesGroups, key = { it.seriesTitle }) { series ->
+                    SeriesGroupCard(
+                        group = series,
+                        metadataExtractor = metadataExtractor,
+                        onPlayEpisode = { ep -> onPlayItem(ep, series.episodes) }
+                    )
+                }
+            }
         } else {
             val gridColumns = when {
                 !uiState.isVideoGridMode -> GridCells.Fixed(1)
@@ -243,6 +308,17 @@ fun VideosLibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Cinema Hero Spotlight Banner
+                if (heroVideo != null && uiState.searchQuery.isBlank() && selectedFolderChip == null) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        CinemaHeroBanner(
+                            item = heroVideo,
+                            metadataExtractor = metadataExtractor,
+                            onResume = { onPlayItem(heroVideo, displayed) }
+                        )
+                    }
+                }
+
                 // MX / Netflix-style Continue Watching Hero Carousel
                 if (continueItems.isNotEmpty() && uiState.searchQuery.isBlank() && selectedFolderChip == null) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -305,6 +381,188 @@ fun VideosLibraryScreen(
             onDeleteSavedStream = onDeleteSavedStream
         )
     }
+
+    if (showInsightsDialog) {
+        LibraryInsightsDialog(
+            insights = uiState.libraryInsights,
+            onDismiss = { showInsightsDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun CinemaHeroBanner(
+    item: MediaItem,
+    metadataExtractor: MediaMetadataExtractor?,
+    onResume: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(168.dp)
+            .clickable(onClick = onResume)
+            .testTag("cinema_hero_banner")
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AsyncMediaThumbnail(
+                item = item,
+                metadataExtractor = metadataExtractor,
+                cornerRadius = 0.dp,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(0.15f), Color.Black.copy(0.65f), Color.Black.copy(0.94f))
+                        )
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassBadge(
+                        text = if (item.resumePositionMs > 3000L) "RESUME" else "FEATURED",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    if (item.height >= 2160) {
+                        GlassBadge(text = "4K UHD", tint = EmeraldSuccess)
+                    } else if (item.height >= 1080) {
+                        GlassBadge(text = "1080p HD", tint = SkyAccent)
+                    }
+                }
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${item.folderName} • ${FormatUtils.formatDuration(item.durationMs)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = onResume, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (item.resumePositionMs > 3000L) "Resume" else "Play")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeriesGroupCard(
+    group: SeriesGroup,
+    metadataExtractor: MediaMetadataExtractor?,
+    onPlayEpisode: (MediaItem) -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.8.dp, GlassBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(group.seriesTitle, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${group.episodes.size} Episodes • ${group.watchedCount} Watched",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                group.nextUpEpisode?.let { nextEp ->
+                    Button(onClick = { onPlayEpisode(nextEp) }) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Next")
+                    }
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(group.episodes, key = { it.id }) { ep ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .width(172.dp)
+                            .clickable { onPlayEpisode(ep) }
+                    ) {
+                        Column {
+                            AsyncMediaThumbnail(
+                                item = ep,
+                                metadataExtractor = metadataExtractor,
+                                cornerRadius = 0.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                            )
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text(ep.title, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    FormatUtils.formatDuration(ep.durationMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryInsightsDialog(
+    insights: LibraryInsights,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Offline Library Insights") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("library_insights_dialog")
+            ) {
+                Text("100% On-Device Analytics (Zero Cloud)", style = MaterialTheme.typography.labelMedium, color = EmeraldSuccess)
+                Text("Videos Indexed: ${insights.totalVideos} (${insights.uhd4kVideoCount} in 4K UHD)")
+                Text("Audio Tracks: ${insights.totalAudio} (${insights.losslessTrackCount} Lossless FLAC/ALAC/WAV)")
+                Text("Total Local Storage: ${FormatUtils.formatFileSize(insights.totalStorageBytes)}")
+                Text("Estimated Watch / Listen Time: ${FormatUtils.formatDuration(insights.totalWatchTimeMs)}")
+                insights.topArtist?.let { Text("Top Artist: $it") }
+                insights.topGenre?.let { Text("Top Genre: $it") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable

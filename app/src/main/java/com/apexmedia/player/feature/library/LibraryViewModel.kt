@@ -8,22 +8,44 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.apexmedia.player.core.database.PlaybackHistoryEntity
 import com.apexmedia.player.core.database.SafRootEntity
+import com.apexmedia.player.core.database.VaultEntryEntity
 import com.apexmedia.player.core.datastore.SettingsRepository
 import com.apexmedia.player.core.model.AppSettings
+import com.apexmedia.player.core.model.AudioOutputRoute
 import com.apexmedia.player.core.model.DecoderMode
+import com.apexmedia.player.core.model.DeviceDspProfile
 import com.apexmedia.player.core.model.FolderNode
+import com.apexmedia.player.core.model.GestureHudConfig
+import com.apexmedia.player.core.model.LibraryInsights
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
+import com.apexmedia.player.core.model.NetworkShare
 import com.apexmedia.player.core.model.Playlist
+import com.apexmedia.player.core.model.SavedStream
+import com.apexmedia.player.core.model.SeriesGroup
+import com.apexmedia.player.core.model.SmartPlaylistKind
 import com.apexmedia.player.core.model.SortOrder
+import com.apexmedia.player.core.model.ThemePreset
+import com.apexmedia.player.core.security.VaultAuthHelper
+import com.apexmedia.player.core.storage.BackupRestoreManager
 import com.apexmedia.player.core.storage.FileOperationResult
+import com.apexmedia.player.core.storage.MetadataEditRequest
+import com.apexmedia.player.core.storage.OfflineMetadataEditor
 import com.apexmedia.player.data.repository.AlbumSummary
 import com.apexmedia.player.data.repository.ArtistSummary
 import com.apexmedia.player.data.repository.GenreSummary
 import com.apexmedia.player.data.repository.MediaLibraryRepository
 import com.apexmedia.player.data.repository.SyncReport
+import com.apexmedia.player.engine.network.LanMediaClient
+import com.apexmedia.player.engine.network.RemoteBrowseEntry
+import com.apexmedia.player.engine.network.WifiDropServer
+import com.apexmedia.player.engine.network.WifiDropState
 import com.apexmedia.player.engine.playback.PlaybackController
 import com.apexmedia.player.engine.playback.PlaybackSnapshot
+import com.apexmedia.player.engine.playback.SeriesGrouper
+import com.apexmedia.player.engine.updater.AvailableRelease
+import com.apexmedia.player.engine.updater.GitHubSelfUpdater
+import com.apexmedia.player.engine.updater.SelfUpdateState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,9 +53,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -62,6 +84,7 @@ sealed class LibraryEffect {
     data class ShowMessage(val message: String) : LibraryEffect()
     data class RequestSystemConfirmation(val intentSender: IntentSender, val pendingDeleteIds: List<String>) : LibraryEffect()
     data class LaunchShareIntent(val intent: Intent) : LibraryEffect()
+    data class LaunchApkInstallIntent(val intent: Intent) : LibraryEffect()
     data object OpenVideoPlayer : LibraryEffect()
     data object OpenAudioPlayer : LibraryEffect()
 }
@@ -76,6 +99,8 @@ data class LibraryUiState(
     val activeFolderPath: String? = null,
     val selectedIds: Set<String> = emptySet(),
     val videos: List<MediaItem> = emptyList(),
+    val seriesGroups: List<SeriesGroup> = emptyList(),
+    val isSeriesGroupedView: Boolean = false,
     val songs: List<MediaItem> = emptyList(),
     val albums: List<AlbumSummary> = emptyList(),
     val artists: List<ArtistSummary> = emptyList(),
@@ -89,8 +114,18 @@ data class LibraryUiState(
     val searchResults: List<MediaItem> = emptyList(),
     val history: List<PlaybackHistoryEntity> = emptyList(),
     val safRoots: List<SafRootEntity> = emptyList(),
-    val savedStreams: List<com.apexmedia.player.core.model.SavedStream> = emptyList(),
+    val savedStreams: List<SavedStream> = emptyList(),
     val isVideoGridMode: Boolean = true,
+    val libraryInsights: LibraryInsights = LibraryInsights(),
+    val isVaultUnlocked: Boolean = false,
+    val vaultEntries: List<VaultEntryEntity> = emptyList(),
+    val deviceDspProfiles: List<DeviceDspProfile> = emptyList(),
+    val networkShares: List<NetworkShare> = emptyList(),
+    val activeNetworkShare: NetworkShare? = null,
+    val remoteBrowseEntries: List<RemoteBrowseEntry> = emptyList(),
+    val isBrowsingLan: Boolean = false,
+    val wifiDropState: WifiDropState = WifiDropState(),
+    val selfUpdateState: SelfUpdateState = SelfUpdateState.Idle,
     val settings: AppSettings = AppSettings()
 ) {
     val isSelectionMode: Boolean
@@ -107,7 +142,11 @@ class LibraryViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     private val repository: MediaLibraryRepository,
     private val settingsRepository: SettingsRepository,
-    val playbackController: PlaybackController
+    val playbackController: PlaybackController,
+    private val backupRestoreManager: BackupRestoreManager,
+    private val offlineMetadataEditor: OfflineMetadataEditor,
+    private val wifiDropServer: WifiDropServer,
+    private val selfUpdater: GitHubSelfUpdater
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow(savedStateHandle.get<String>(KEY_SEARCH) ?: "")
@@ -125,6 +164,10 @@ class LibraryViewModel @Inject constructor(
     private val _isSyncing = MutableStateFlow(false)
     private val _lastSyncReport = MutableStateFlow<SyncReport?>(null)
     private val _isVideoGridMode = MutableStateFlow(true)
+    private val _isSeriesGroupedView = MutableStateFlow(false)
+    private val _activeNetworkShare = MutableStateFlow<NetworkShare?>(null)
+    private val _remoteBrowseEntries = MutableStateFlow<List<RemoteBrowseEntry>>(emptyList())
+    private val _isBrowsingLan = MutableStateFlow(false)
 
     private val _effects = MutableSharedFlow<LibraryEffect>()
     val effects: SharedFlow<LibraryEffect> = _effects.asSharedFlow()
@@ -147,10 +190,14 @@ class LibraryViewModel @Inject constructor(
     private val favoritesFlow = showHiddenFlow.flatMapLatest { repository.observeFavorites(it) }
     private val recentFlow = showHiddenFlow.flatMapLatest { repository.observeRecentlyPlayed(it) }
     private val mostPlayedFlow = showHiddenFlow.flatMapLatest { repository.observeMostPlayed(it) }
+    private val insightsFlow = showHiddenFlow.flatMapLatest { repository.observeLibraryInsights(it) }
     private val playlistsFlow = repository.observePlaylists()
     private val historyFlow = repository.observeHistory()
     private val safRootsFlow = repository.observeSafRoots()
     private val savedStreamsFlow = repository.observeSavedStreams()
+    private val vaultEntriesFlow = repository.observeVaultEntries()
+    private val deviceDspProfilesFlow = repository.observeDeviceDspProfiles()
+    private val networkSharesFlow = repository.observeNetworkShares()
 
     private val folderItemsFlow = combine(_activeFolderPath, showHiddenFlow) { path, hidden ->
         path to hidden
@@ -174,17 +221,32 @@ class LibraryViewModel @Inject constructor(
         val isSyncing: Boolean,
         val lastSyncReport: SyncReport?,
         val isVideoGridMode: Boolean,
+        val isSeriesGroupedView: Boolean,
         val settings: AppSettings
+    )
+
+    private data class ProExtensionsState(
+        val insights: LibraryInsights,
+        val isVaultUnlocked: Boolean,
+        val vaultEntries: List<VaultEntryEntity>,
+        val deviceDspProfiles: List<DeviceDspProfile>,
+        val networkShares: List<NetworkShare>,
+        val activeNetworkShare: NetworkShare?,
+        val remoteBrowseEntries: List<RemoteBrowseEntry>,
+        val isBrowsingLan: Boolean,
+        val wifiDropState: WifiDropState,
+        val selfUpdateState: SelfUpdateState
     )
 
     private val coreMetaFlow = combine(
         combine(_searchQuery, _sortOrder, _musicTab, _browserFilter, _activeFolderPath) { q, sort, tab, filter, folder ->
             listOf(q, sort, tab, filter, folder)
         },
-        combine(_selectedIds, _isSyncing, _lastSyncReport, _isVideoGridMode, settingsFlow) { sel, sync, report, grid, settings ->
-            listOf(sel, sync, report, grid, settings)
-        }
-    ) { first, second ->
+        combine(_selectedIds, _isSyncing, _lastSyncReport, _isVideoGridMode, _isSeriesGroupedView) { sel, sync, report, grid, series ->
+            listOf(sel, sync, report, grid, series)
+        },
+        settingsFlow
+    ) { first, second, settings ->
         @Suppress("UNCHECKED_CAST")
         CoreMeta(
             searchQuery = first[0] as String,
@@ -196,7 +258,8 @@ class LibraryViewModel @Inject constructor(
             isSyncing = second[1] as Boolean,
             lastSyncReport = second[2] as SyncReport?,
             isVideoGridMode = second[3] as Boolean,
-            settings = second[4] as AppSettings
+            isSeriesGroupedView = second[4] as Boolean,
+            settings = settings
         )
     }
 
@@ -214,7 +277,30 @@ class LibraryViewModel @Inject constructor(
         Triple(g1, g2, g3)
     }
 
-    val uiState: StateFlow<LibraryUiState> = combine(coreMetaFlow, mediaListsFlow) { meta, lists ->
+    private val proExtensionsFlow = combine(
+        combine(insightsFlow, repository.isVaultUnlocked, vaultEntriesFlow, deviceDspProfilesFlow, networkSharesFlow) { ins, unl, ve, dsp, shares ->
+            listOf(ins, unl, ve, dsp, shares)
+        },
+        combine(_activeNetworkShare, _remoteBrowseEntries, _isBrowsingLan, wifiDropServer.state, selfUpdater.state) { activeShare, remote, browsing, wifi, upd ->
+            listOf(activeShare, remote, browsing, wifi, upd)
+        }
+    ) { p1, p2 ->
+        @Suppress("UNCHECKED_CAST")
+        ProExtensionsState(
+            insights = p1[0] as LibraryInsights,
+            isVaultUnlocked = p1[1] as Boolean,
+            vaultEntries = p1[2] as List<VaultEntryEntity>,
+            deviceDspProfiles = p1[3] as List<DeviceDspProfile>,
+            networkShares = p1[4] as List<NetworkShare>,
+            activeNetworkShare = p2[0] as NetworkShare?,
+            remoteBrowseEntries = p2[1] as List<RemoteBrowseEntry>,
+            isBrowsingLan = p2[2] as Boolean,
+            wifiDropState = p2[3] as WifiDropState,
+            selfUpdateState = p2[4] as SelfUpdateState
+        )
+    }
+
+    val uiState: StateFlow<LibraryUiState> = combine(coreMetaFlow, mediaListsFlow, proExtensionsFlow) { meta, lists, pro ->
         val (g1, g2, g3) = lists
         @Suppress("UNCHECKED_CAST")
         val rawVideos = g1[0] as List<MediaItem>
@@ -228,6 +314,7 @@ class LibraryViewModel @Inject constructor(
             BrowserFilter.VIDEO -> rawFolderItems.filter { it.mediaType == MediaType.VIDEO }
             BrowserFilter.AUDIO -> rawFolderItems.filter { it.mediaType == MediaType.AUDIO }
         }
+        val sortedVideos = MediaLibraryRepository.sortMedia(rawVideos, meta.sortOrder)
 
         @Suppress("UNCHECKED_CAST")
         LibraryUiState(
@@ -239,7 +326,9 @@ class LibraryViewModel @Inject constructor(
             browserFilter = meta.browserFilter,
             activeFolderPath = meta.activeFolderPath,
             selectedIds = meta.selectedIds,
-            videos = MediaLibraryRepository.sortMedia(rawVideos, meta.sortOrder),
+            videos = sortedVideos,
+            seriesGroups = SeriesGrouper.groupVideosIntoSeries(sortedVideos),
+            isSeriesGroupedView = meta.isSeriesGroupedView,
             songs = MediaLibraryRepository.sortMedia(rawSongs, meta.sortOrder),
             albums = g1[2] as List<AlbumSummary>,
             artists = g1[3] as List<ArtistSummary>,
@@ -253,14 +342,42 @@ class LibraryViewModel @Inject constructor(
             searchResults = g3[1] as List<MediaItem>,
             history = g3[2] as List<PlaybackHistoryEntity>,
             safRoots = g3[3] as List<SafRootEntity>,
-            savedStreams = g3[4] as List<com.apexmedia.player.core.model.SavedStream>,
+            savedStreams = g3[4] as List<SavedStream>,
             isVideoGridMode = meta.isVideoGridMode,
+            libraryInsights = pro.insights,
+            isVaultUnlocked = pro.isVaultUnlocked,
+            vaultEntries = pro.vaultEntries,
+            deviceDspProfiles = pro.deviceDspProfiles,
+            networkShares = pro.networkShares,
+            activeNetworkShare = pro.activeNetworkShare,
+            remoteBrowseEntries = pro.remoteBrowseEntries,
+            isBrowsingLan = pro.isBrowsingLan,
+            wifiDropState = pro.wifiDropState,
+            selfUpdateState = pro.selfUpdateState,
             settings = meta.settings
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), LibraryUiState())
 
     fun toggleVideoGridMode() {
         _isVideoGridMode.update { !it }
+    }
+
+    fun toggleSeriesGroupedView() {
+        _isSeriesGroupedView.update { !it }
+    }
+
+    fun playSmartPlaylist(kind: SmartPlaylistKind) {
+        viewModelScope.launch {
+            val includeHidden = settingsFlow.value.showHiddenFiles
+            val tracks = repository.observeSmartPlaylist(kind, includeHidden).first()
+            if (tracks.isEmpty()) {
+                _effects.emit(LibraryEffect.ShowMessage("No media matches \"${kind.label}\" yet."))
+                return@launch
+            }
+            playbackController.playQueue(tracks, 0)
+            val isVideo = tracks.first().mediaType == MediaType.VIDEO
+            _effects.emit(if (isVideo) LibraryEffect.OpenVideoPlayer else LibraryEffect.OpenAudioPlayer)
+        }
     }
 
     fun saveStream(url: String, title: String) {
@@ -273,6 +390,206 @@ class LibraryViewModel @Inject constructor(
 
     fun deleteSavedStream(id: Long) {
         viewModelScope.launch { repository.deleteSavedStream(id) }
+    }
+
+    // Private Media Vault
+    fun setVaultUnlocked(unlocked: Boolean) {
+        repository.setVaultUnlocked(unlocked)
+        viewModelScope.launch {
+            _effects.emit(
+                LibraryEffect.ShowMessage(if (unlocked) "Private Vault unlocked for this session" else "Private Vault locked")
+            )
+        }
+    }
+
+    fun lockTargetInVault(targetPath: String, isFolder: Boolean, label: String) {
+        viewModelScope.launch {
+            repository.lockInVault(targetPath, isFolder, label)
+            _effects.emit(LibraryEffect.ShowMessage("Locked \"$label\" in Private Vault"))
+        }
+    }
+
+    fun removeTargetFromVault(targetPath: String) {
+        viewModelScope.launch {
+            repository.removeFromVault(targetPath)
+            _effects.emit(LibraryEffect.ShowMessage("Removed from Private Vault"))
+        }
+    }
+
+    fun setVaultPin(pin: String) {
+        if (pin.trim().length < 4) return
+        viewModelScope.launch {
+            settingsRepository.updateVaultPinHash(VaultAuthHelper.hashPin(pin))
+            _effects.emit(LibraryEffect.ShowMessage("Vault PIN saved"))
+        }
+    }
+
+    fun verifyVaultPin(candidatePin: String): Boolean {
+        val ok = VaultAuthHelper.verifyPin(candidatePin, settingsFlow.value.vaultPinHash)
+        if (ok) {
+            repository.setVaultUnlocked(true)
+        }
+        return ok
+    }
+
+    // Offline Metadata & Cover Art Editor
+    fun saveOfflineMetadata(
+        item: MediaItem,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String,
+        year: Int,
+        pickedArtworkUri: Uri? = null,
+        customLyricsText: String? = null
+    ) {
+        viewModelScope.launch {
+            val res = offlineMetadataEditor.applyEdits(
+                item,
+                MetadataEditRequest(
+                    mediaId = item.id,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    genre = genre,
+                    year = year,
+                    pickedArtworkUri = pickedArtworkUri,
+                    customLyricsText = customLyricsText
+                )
+            )
+            if (res.success) {
+                playbackController.refreshCurrentItemMetadata(item.id)
+            }
+            _effects.emit(LibraryEffect.ShowMessage(res.message))
+        }
+    }
+
+    fun loadCustomLyricsText(mediaId: String): String =
+        offlineMetadataEditor.getCustomLyrics(mediaId).orEmpty()
+
+    // Per-Device DSP Profiles
+    fun saveCurrentDspForRoute(route: AudioOutputRoute) {
+        playbackController.saveCurrentDspForOutputRoute(route)
+        viewModelScope.launch {
+            _effects.emit(LibraryEffect.ShowMessage("Saved DSP profile for ${route.name}"))
+        }
+    }
+
+    fun deleteDspProfileForRoute(route: AudioOutputRoute) {
+        playbackController.clearDspProfileForOutputRoute(route)
+        viewModelScope.launch {
+            _effects.emit(LibraryEffect.ShowMessage("Cleared DSP profile for ${route.name}"))
+        }
+    }
+
+    // LAN / WebDAV Network Shares & Temporary Wi-Fi File Drop Server
+    fun addNetworkShare(name: String, protocol: String, baseUrl: String, username: String) {
+        if (baseUrl.isBlank()) return
+        viewModelScope.launch {
+            repository.saveNetworkShare(
+                NetworkShare(
+                    name = name.trim().ifBlank { baseUrl.substringAfter("://").substringBefore('/') },
+                    protocol = protocol,
+                    baseUrl = baseUrl.trim(),
+                    username = username.trim()
+                )
+            )
+            _effects.emit(LibraryEffect.ShowMessage("Saved LAN share"))
+        }
+    }
+
+    fun deleteNetworkShare(id: Long) {
+        viewModelScope.launch { repository.deleteNetworkShare(id) }
+    }
+
+    fun browseNetworkShare(share: NetworkShare, targetUrl: String = share.baseUrl, password: String = "") {
+        viewModelScope.launch {
+            _activeNetworkShare.value = share
+            _isBrowsingLan.value = true
+            val result = LanMediaClient.browse(
+                share = share,
+                targetUrl = targetUrl,
+                password = password,
+                offlineOnlyMode = settingsFlow.value.offlineOnlyMode
+            )
+            _isBrowsingLan.value = false
+            result.onSuccess { entries ->
+                _remoteBrowseEntries.value = entries
+            }.onFailure { err ->
+                _remoteBrowseEntries.value = emptyList()
+                _effects.emit(LibraryEffect.ShowMessage(err.localizedMessage ?: "Unable to browse LAN share"))
+            }
+        }
+    }
+
+    fun closeLanBrowser() {
+        _activeNetworkShare.value = null
+        _remoteBrowseEntries.value = emptyList()
+    }
+
+    fun playRemoteEntry(entry: RemoteBrowseEntry) {
+        if (entry.isDirectory) {
+            val active = _activeNetworkShare.value ?: return
+            browseNetworkShare(active, targetUrl = entry.url)
+            return
+        }
+        val item = LanMediaClient.toPlayableMediaItem(entry)
+        playItem(item, listOf(item))
+    }
+
+    fun toggleWifiDropServer() {
+        if (wifiDropServer.state.value.isRunning) {
+            wifiDropServer.stop()
+            viewModelScope.launch { _effects.emit(LibraryEffect.ShowMessage("Wi-Fi Drop Server stopped (0% battery drain)")) }
+        } else {
+            if (settingsFlow.value.offlineOnlyMode) {
+                viewModelScope.launch { _effects.emit(LibraryEffect.ShowMessage("Disable Offline-only mode to use Wi-Fi Drop")) }
+                return
+            }
+            wifiDropServer.start()
+        }
+    }
+
+    // Full Offline JSON Backup & Restore (SAF)
+    fun exportBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            val report = backupRestoreManager.exportToUri(uri)
+            _effects.emit(LibraryEffect.ShowMessage(report.summary))
+        }
+    }
+
+    fun restoreBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val report = backupRestoreManager.restoreFromUri(uri)
+            _effects.emit(LibraryEffect.ShowMessage(report.summary))
+        }
+    }
+
+    // One-Tap GitHub Releases In-App Self-Updater (Standing Dev Rule #1)
+    fun checkForAppUpdate() {
+        viewModelScope.launch {
+            val s = settingsFlow.value
+            selfUpdater.checkForUpdate(
+                repoSlug = s.githubUpdateRepo,
+                offlineOnlyMode = s.offlineOnlyMode
+            )
+        }
+    }
+
+    fun downloadAndInstallUpdate(release: AvailableRelease) {
+        viewModelScope.launch {
+            val apk = selfUpdater.downloadAndVerifyUpdate(release)
+            if (apk != null) {
+                val intent = selfUpdater.buildInstallIntent(apk)
+                _effects.emit(LibraryEffect.LaunchApkInstallIntent(intent))
+            }
+        }
+    }
+
+    fun launchReadyUpdateInstall(apkFile: java.io.File) {
+        viewModelScope.launch {
+            _effects.emit(LibraryEffect.LaunchApkInstallIntent(selfUpdater.buildInstallIntent(apkFile)))
+        }
     }
 
     fun syncLibrary() {
@@ -390,7 +707,7 @@ class LibraryViewModel @Inject constructor(
 
     fun playPlaylist(playlistId: Long) {
         viewModelScope.launch {
-            val tracks = repository.observePlaylistTracks(playlistId).stateIn(viewModelScope).value
+            val tracks = repository.observePlaylistTracks(playlistId).first()
             if (tracks.isNotEmpty()) {
                 playbackController.playQueue(tracks, 0)
                 val isVideo = tracks.first().mediaType == MediaType.VIDEO
@@ -485,6 +802,20 @@ class LibraryViewModel @Inject constructor(
     fun setAutoResumeVideos(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateAutoResumeVideos(enabled) }
     fun setGaplessPlayback(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateGaplessPlayback(enabled) }
     fun setKeepScreenOnVideo(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateKeepScreenOnVideo(enabled) }
+    fun setThemePreset(preset: ThemePreset) = viewModelScope.launch { settingsRepository.updateThemePreset(preset) }
+    fun setGlassOpacity(opacity: Float) = viewModelScope.launch { settingsRepository.updateGlassOpacity(opacity) }
+    fun setCompactDensity(compact: Boolean) = viewModelScope.launch { settingsRepository.updateCompactDensity(compact) }
+    fun setGestureHudConfig(config: GestureHudConfig) = viewModelScope.launch { settingsRepository.updateGestureHudConfig(config) }
+    fun setAutoFrameRateMatch(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateAutoFrameRateMatch(enabled) }
+    fun setHardwareAudioOffload(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateHardwareAudioOffload(enabled) }
+    fun setLowBatteryGuard(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateLowBatteryGuard(enabled) }
+    fun setAudiobookAutoMode(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateAudiobookAutoMode(enabled) }
+    fun setGithubUpdateRepo(repo: String) = viewModelScope.launch { settingsRepository.updateGithubUpdateRepo(repo) }
+
+    override fun onCleared() {
+        wifiDropServer.stop()
+        super.onCleared()
+    }
 
     companion object {
         private const val KEY_SEARCH = "library_search_query"
