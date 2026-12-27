@@ -26,25 +26,41 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests, combinatorial matrix, Compose Robolectric UI tests & Lint
+      - name: Run unit tests, combinatorial matrix, Robolectric Compose UI tests & Lint
         run: ./gradlew testDebugUnitTest lintDebug lintRelease --console=plain
 
-      - name: Decode release signing keystore (if configured via GitHub Secrets)
-        if: startsWith(github.ref, 'refs/tags/v') && secrets.KEYSTORE_BASE64 != ''
+      - name: Prepare release signing configuration
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.APEX_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.APEX_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.APEX_KEY_PASSWORD }}
         run: |
           mkdir -p keystore
-          echo "$KEYSTORE_BASE64" | base64 --decode > keystore/release.jks
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > keystore/release.jks
+            echo "APEX_KEYSTORE_PATH=keystore/release.jks" >> "$GITHUB_ENV"
+            echo "APEX_KEYSTORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
+            echo "APEX_KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "APEX_KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
+          else
+            EPHEMERAL_PASS="apex-ci-release-signing"
+            keytool -genkeypair -v -storetype PKCS12 \
+              -keystore keystore/ci-release.jks \
+              -storepass "$EPHEMERAL_PASS" -keypass "$EPHEMERAL_PASS" \
+              -alias apexmedia-ci -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=ApexMedia Release, OU=Media Engineering, O=ApexMedia, L=Offline, ST=CI, C=US"
+            echo "APEX_KEYSTORE_PATH=keystore/ci-release.jks" >> "$GITHUB_ENV"
+            echo "APEX_KEYSTORE_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+            echo "APEX_KEY_ALIAS=apexmedia-ci" >> "$GITHUB_ENV"
+            echo "APEX_KEY_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+          fi
 
-      - name: Build release APKs
+      - name: Build signed release APKs & checksums
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           APEX_GITHUB_REPO: ${{ github.repository }}
-          APEX_KEYSTORE_PATH: ${{ secrets.KEYSTORE_BASE64 != '' && 'keystore/release.jks' || '' }}
-          APEX_KEYSTORE_PASSWORD: ${{ secrets.APEX_KEYSTORE_PASSWORD }}
-          APEX_KEY_ALIAS: ${{ secrets.APEX_KEY_ALIAS }}
-          APEX_KEY_PASSWORD: ${{ secrets.APEX_KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease --console=plain
           TAG="${GITHUB_REF_NAME}"
@@ -59,6 +75,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "ApexMedia ${{ github.ref_name }} Pro"
           generate_release_notes: true
           files: |
             dist/ApexMedia-${{ github.ref_name }}-arm64-release.apk
