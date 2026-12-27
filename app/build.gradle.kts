@@ -44,7 +44,7 @@ android {
         buildConfigField(
             "String",
             "GITHUB_UPDATE_REPO",
-            "\"${System.getenv("APEX_GITHUB_REPO") ?: "apexmedia-player/apexmedia"}\""
+            "\"${System.getenv("APEX_GITHUB_REPO") ?: "Faisalshah199/ApexMedia"}\""
         )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
