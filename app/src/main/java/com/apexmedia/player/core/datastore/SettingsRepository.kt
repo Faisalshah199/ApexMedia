@@ -10,12 +10,15 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.apexmedia.player.BuildConfig
+import com.apexmedia.player.core.model.AppLanguage
 import com.apexmedia.player.core.model.AppSettings
+import com.apexmedia.player.core.model.BackBehaviorMode
 import com.apexmedia.player.core.model.DecoderMode
 import com.apexmedia.player.core.model.DspConfig
 import com.apexmedia.player.core.model.GestureHudConfig
 import com.apexmedia.player.core.model.SubtitleStyle
 import com.apexmedia.player.core.model.ThemePreset
+import com.apexmedia.player.core.model.UpdateChannel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -36,6 +39,8 @@ interface SettingsRepository {
     suspend fun updateDefaultDecoderMode(mode: DecoderMode)
     suspend fun updateDoubleTapSeekSeconds(seconds: Int)
     suspend fun updateResumeOnConnect(enabled: Boolean)
+    suspend fun updateBackgroundPlayEnabled(enabled: Boolean)
+    suspend fun updateBackBehaviorMode(mode: BackBehaviorMode)
     suspend fun updateShowHiddenFiles(show: Boolean)
     suspend fun updateAutoResumeVideos(enabled: Boolean)
     suspend fun updateGaplessPlayback(enabled: Boolean)
@@ -51,7 +56,12 @@ interface SettingsRepository {
     suspend fun updateLowBatteryGuard(enabled: Boolean)
     suspend fun updateAudiobookAutoMode(enabled: Boolean)
     suspend fun updateGithubUpdateRepo(repo: String)
+    suspend fun updateUpdateChannel(channel: UpdateChannel)
     suspend fun updateVaultPinHash(pinHash: String?)
+    suspend fun updateVaultAutoLockMinutes(minutes: Int)
+    suspend fun updateWifiDropAutoStopMinutes(minutes: Int)
+    suspend fun updateAppLanguage(language: AppLanguage)
+    suspend fun updateHasCompletedOnboarding(completed: Boolean)
     suspend fun restoreAllSettings(settings: AppSettings)
 }
 
@@ -67,6 +77,8 @@ class DataStoreSettingsRepository @Inject constructor(
         val DEFAULT_DECODER = stringPreferencesKey("default_decoder_mode")
         val DOUBLE_TAP_SEEK = intPreferencesKey("double_tap_seek_seconds")
         val RESUME_ON_CONNECT = booleanPreferencesKey("resume_on_connect")
+        val BACKGROUND_PLAY_ENABLED = booleanPreferencesKey("background_play_enabled")
+        val BACK_BEHAVIOR_MODE = stringPreferencesKey("back_behavior_mode")
         val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
         val AUTO_RESUME_VIDEOS = booleanPreferencesKey("auto_resume_videos")
         val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
@@ -82,7 +94,12 @@ class DataStoreSettingsRepository @Inject constructor(
         val LOW_BATTERY_GUARD = booleanPreferencesKey("low_battery_guard")
         val AUDIOBOOK_AUTO_MODE = booleanPreferencesKey("audiobook_auto_mode")
         val GITHUB_UPDATE_REPO = stringPreferencesKey("github_update_repo")
+        val UPDATE_CHANNEL = stringPreferencesKey("update_channel")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
+        val VAULT_AUTO_LOCK_MIN = intPreferencesKey("vault_auto_lock_minutes")
+        val WIFI_DROP_AUTO_STOP_MIN = intPreferencesKey("wifi_drop_auto_stop_minutes")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
     }
 
     override val settings: Flow<AppSettings> = context.apexSettingsDataStore.data
@@ -103,6 +120,10 @@ class DataStoreSettingsRepository @Inject constructor(
                     ?: DecoderMode.AUTO,
                 doubleTapSeekSeconds = doubleTap,
                 resumeOnConnect = prefs[Keys.RESUME_ON_CONNECT] ?: false,
+                backgroundPlayEnabled = prefs[Keys.BACKGROUND_PLAY_ENABLED] ?: false,
+                backBehaviorMode = prefs[Keys.BACK_BEHAVIOR_MODE]
+                    ?.let { runCatching { BackBehaviorMode.valueOf(it) }.getOrNull() }
+                    ?: BackBehaviorMode.SMART_DEFAULT,
                 showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false,
                 autoResumeVideos = prefs[Keys.AUTO_RESUME_VIDEOS] ?: true,
                 gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
@@ -123,10 +144,21 @@ class DataStoreSettingsRepository @Inject constructor(
                 hardwareAudioOffload = prefs[Keys.HW_AUDIO_OFFLOAD] ?: true,
                 lowBatteryGuard = prefs[Keys.LOW_BATTERY_GUARD] ?: true,
                 audiobookAutoMode = prefs[Keys.AUDIOBOOK_AUTO_MODE] ?: true,
-                githubUpdateRepo = prefs[Keys.GITHUB_UPDATE_REPO]
-                    ?.takeIf { it.isNotBlank() }
-                    ?: BuildConfig.GITHUB_UPDATE_REPO,
-                vaultPinHash = prefs[Keys.VAULT_PIN_HASH]?.takeIf { it.isNotBlank() }
+                githubUpdateRepo = if (BuildConfig.DEBUG) {
+                    prefs[Keys.GITHUB_UPDATE_REPO]?.takeIf { it.isNotBlank() } ?: BuildConfig.GITHUB_UPDATE_REPO
+                } else {
+                    BuildConfig.GITHUB_UPDATE_REPO // Locked official update source in release builds
+                },
+                updateChannel = prefs[Keys.UPDATE_CHANNEL]
+                    ?.let { runCatching { UpdateChannel.valueOf(it) }.getOrNull() }
+                    ?: UpdateChannel.STABLE,
+                vaultPinHash = prefs[Keys.VAULT_PIN_HASH]?.takeIf { it.isNotBlank() },
+                vaultAutoLockMinutes = (prefs[Keys.VAULT_AUTO_LOCK_MIN] ?: 5).coerceIn(0, 60),
+                wifiDropAutoStopMinutes = (prefs[Keys.WIFI_DROP_AUTO_STOP_MIN] ?: 10).coerceIn(1, 60),
+                appLanguage = prefs[Keys.APP_LANGUAGE]
+                    ?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
+                    ?: AppLanguage.SYSTEM,
+                hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false
             )
         }
 
@@ -145,6 +177,14 @@ class DataStoreSettingsRepository @Inject constructor(
 
     override suspend fun updateResumeOnConnect(enabled: Boolean) {
         context.apexSettingsDataStore.edit { it[Keys.RESUME_ON_CONNECT] = enabled }
+    }
+
+    override suspend fun updateBackgroundPlayEnabled(enabled: Boolean) {
+        context.apexSettingsDataStore.edit { it[Keys.BACKGROUND_PLAY_ENABLED] = enabled }
+    }
+
+    override suspend fun updateBackBehaviorMode(mode: BackBehaviorMode) {
+        context.apexSettingsDataStore.edit { it[Keys.BACK_BEHAVIOR_MODE] = mode.name }
     }
 
     override suspend fun updateShowHiddenFiles(show: Boolean) {
@@ -207,7 +247,12 @@ class DataStoreSettingsRepository @Inject constructor(
     }
 
     override suspend fun updateGithubUpdateRepo(repo: String) {
+        if (!BuildConfig.DEBUG) return // Official update source locked in release builds
         context.apexSettingsDataStore.edit { it[Keys.GITHUB_UPDATE_REPO] = repo.trim() }
+    }
+
+    override suspend fun updateUpdateChannel(channel: UpdateChannel) {
+        context.apexSettingsDataStore.edit { it[Keys.UPDATE_CHANNEL] = channel.name }
     }
 
     override suspend fun updateVaultPinHash(pinHash: String?) {
@@ -217,12 +262,30 @@ class DataStoreSettingsRepository @Inject constructor(
         }
     }
 
+    override suspend fun updateVaultAutoLockMinutes(minutes: Int) {
+        context.apexSettingsDataStore.edit { it[Keys.VAULT_AUTO_LOCK_MIN] = minutes.coerceIn(0, 60) }
+    }
+
+    override suspend fun updateWifiDropAutoStopMinutes(minutes: Int) {
+        context.apexSettingsDataStore.edit { it[Keys.WIFI_DROP_AUTO_STOP_MIN] = minutes.coerceIn(1, 60) }
+    }
+
+    override suspend fun updateAppLanguage(language: AppLanguage) {
+        context.apexSettingsDataStore.edit { it[Keys.APP_LANGUAGE] = language.name }
+    }
+
+    override suspend fun updateHasCompletedOnboarding(completed: Boolean) {
+        context.apexSettingsDataStore.edit { it[Keys.HAS_COMPLETED_ONBOARDING] = completed }
+    }
+
     override suspend fun restoreAllSettings(settings: AppSettings) {
         context.apexSettingsDataStore.edit { prefs ->
             prefs[Keys.OFFLINE_ONLY] = settings.offlineOnlyMode
             prefs[Keys.DEFAULT_DECODER] = settings.defaultDecoderMode.name
             prefs[Keys.DOUBLE_TAP_SEEK] = settings.doubleTapSeekSeconds.coerceIn(5, 60)
             prefs[Keys.RESUME_ON_CONNECT] = settings.resumeOnConnect
+            prefs[Keys.BACKGROUND_PLAY_ENABLED] = settings.backgroundPlayEnabled
+            prefs[Keys.BACK_BEHAVIOR_MODE] = settings.backBehaviorMode.name
             prefs[Keys.SHOW_HIDDEN_FILES] = settings.showHiddenFiles
             prefs[Keys.AUTO_RESUME_VIDEOS] = settings.autoResumeVideos
             prefs[Keys.GAPLESS_PLAYBACK] = settings.gaplessPlayback
@@ -237,11 +300,13 @@ class DataStoreSettingsRepository @Inject constructor(
             prefs[Keys.HW_AUDIO_OFFLOAD] = settings.hardwareAudioOffload
             prefs[Keys.LOW_BATTERY_GUARD] = settings.lowBatteryGuard
             prefs[Keys.AUDIOBOOK_AUTO_MODE] = settings.audiobookAutoMode
-            if (settings.githubUpdateRepo.isNotBlank()) {
+            prefs[Keys.UPDATE_CHANNEL] = settings.updateChannel.name
+            prefs[Keys.VAULT_AUTO_LOCK_MIN] = settings.vaultAutoLockMinutes.coerceIn(0, 60)
+            prefs[Keys.WIFI_DROP_AUTO_STOP_MIN] = settings.wifiDropAutoStopMinutes.coerceIn(1, 60)
+            prefs[Keys.APP_LANGUAGE] = settings.appLanguage.name
+            prefs[Keys.HAS_COMPLETED_ONBOARDING] = settings.hasCompletedOnboarding
+            if (BuildConfig.DEBUG && settings.githubUpdateRepo.isNotBlank()) {
                 prefs[Keys.GITHUB_UPDATE_REPO] = settings.githubUpdateRepo
-            }
-            if (!settings.vaultPinHash.isNullOrBlank()) {
-                prefs[Keys.VAULT_PIN_HASH] = settings.vaultPinHash
             }
         }
     }

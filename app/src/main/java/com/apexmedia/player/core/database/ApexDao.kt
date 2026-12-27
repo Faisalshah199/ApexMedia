@@ -60,6 +60,12 @@ interface MediaDao {
     @Query("SELECT * FROM media_items WHERE mediaType = :mediaType AND (:includeHidden = 1 OR isHidden = 0) ORDER BY title COLLATE NOCASE ASC")
     suspend fun getAllByTypeSync(mediaType: String, includeHidden: Boolean = false): List<MediaItemEntity>
 
+    @Query("SELECT * FROM media_items WHERE (:includeHidden = 1 OR isHidden = 0) ORDER BY title COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun getMediaPaged(includeHidden: Boolean, limit: Int, offset: Int): List<MediaItemEntity>
+
+    @Query("SELECT COUNT(*) FROM media_items WHERE (:includeHidden = 1 OR isHidden = 0)")
+    suspend fun countMedia(includeHidden: Boolean): Int
+
     @Query("SELECT id, dateModifiedSec, sizeBytes, isFavorite, resumePositionMs, playCount, lastPlayedAtMs, isCompleted FROM media_items WHERE storageSource = :source")
     suspend fun getSignaturesBySource(source: String): List<IndexedFileSignature>
 

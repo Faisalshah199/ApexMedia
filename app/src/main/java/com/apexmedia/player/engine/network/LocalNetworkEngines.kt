@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import com.apexmedia.player.core.common.DispatcherProvider
 import com.apexmedia.player.core.common.FormatUtils
+import com.apexmedia.player.core.diagnostics.AppDiagnosticsLog
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
 import com.apexmedia.player.core.model.NetworkShare
@@ -18,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +29,7 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -37,6 +40,9 @@ import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -47,6 +53,36 @@ data class RemoteBrowseEntry(
     val sizeBytes: Long = 0L,
     val mediaType: MediaType? = null
 )
+
+/**
+ * Policy helpers inspecting user-entered URLs so cleartext `http://` usage is explicitly
+ * surfaced with a warning while official HTTPS endpoints stay strictly encrypted.
+ */
+object CleartextHttpPolicy {
+    fun isCleartextHttp(url: String): Boolean =
+        url.trim().startsWith("http://", ignoreCase = true)
+
+    fun isPrivateOrLocalHost(url: String): Boolean {
+        val host = runCatching { URI(url.trim()).host.orEmpty().lowercase() }.getOrDefault("")
+        if (host.isBlank()) return false
+        return host == "localhost" ||
+            host == "127.0.0.1" ||
+            host.endsWith(".local") ||
+            host.endsWith(".lan") ||
+            host.startsWith("10.") ||
+            host.startsWith("192.168.") ||
+            Regex("""^172\.(1[6-9]|2[0-9]|3[0-1])\.""").containsMatchIn(host)
+    }
+
+    fun warningForUrl(url: String): String? {
+        if (!isCleartextHttp(url)) return null
+        return if (isPrivateOrLocalHost(url)) {
+            "Unencrypted local HTTP connection on your LAN. Prefer HTTPS if your server supports it."
+        } else {
+            "Warning: unencrypted HTTP address over the internet. Traffic can be intercepted; prefer HTTPS."
+        }
+    }
+}
 
 /**
  * Lightweight zero-dependency LAN / NAS media client supporting WebDAV (`PROPFIND`)
@@ -78,6 +114,8 @@ object LanMediaClient {
                 if (webDavAttempt.isSuccess) return@runCatching webDavAttempt.getOrThrow()
             }
             fetchHtmlDirectory(normalizedUrl, baseUri, share.username, password)
+        }.onFailure { err ->
+            AppDiagnosticsLog.record("LanMediaClient", "Browse failed for ${share.protocol}", err)
         }
     }
 
@@ -90,7 +128,7 @@ object LanMediaClient {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "PROPFIND"
             setRequestProperty("Depth", "1")
-            setRequestProperty("User-Agent", "ApexMedia/2.0")
+            setRequestProperty("User-Agent", "ApexMedia/2.1")
             attachBasicAuth(this, username, password)
             connectTimeout = 8_000
             readTimeout = 10_000
@@ -115,7 +153,7 @@ object LanMediaClient {
     ): List<RemoteBrowseEntry> {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            setRequestProperty("User-Agent", "ApexMedia/2.0")
+            setRequestProperty("User-Agent", "ApexMedia/2.1")
             attachBasicAuth(this, username, password)
             connectTimeout = 8_000
             readTimeout = 10_000
@@ -215,18 +253,32 @@ object LanMediaClient {
     )
 }
 
+data class PendingWifiUpload(
+    val id: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val senderIp: String,
+    val stagedFilePath: String,
+    val receivedAtMs: Long = System.currentTimeMillis()
+)
+
 data class WifiDropState(
     val isRunning: Boolean = false,
     val url: String? = null,
+    val pairingUrl: String? = null,
+    val pairingCode: String? = null,
+    val autoStopRemainingSec: Int = 0,
+    val pendingUploads: List<PendingWifiUpload> = emptyList(),
     val receivedCount: Int = 0,
     val lastReceivedFile: String? = null,
     val error: String? = null
 )
 
 /**
- * Ultra-lightweight pure-Kotlin temporary local Wi-Fi File Drop HTTP server.
- * Runs ONLY while explicitly toggled ON by the user; closes socket immediately when stopped
- * so it consumes 0% battery in normal playback.
+ * Hardened, zero-dependency temporary local Wi-Fi File Drop HTTP server:
+ * - Generates a random 6-digit pairing code (and QR payload URL) every session; rejects unauthorized uploads (HTTP 403).
+ * - Stages every incoming file in app cache until the user explicitly taps Approve or Reject.
+ * - Automatically shuts down after inactivity (`autoStopMinutes`, default 10 min) so 0% battery/network stays open.
  */
 @Singleton
 class WifiDropServer @Inject constructor(
@@ -234,23 +286,44 @@ class WifiDropServer @Inject constructor(
     private val dispatchers: DispatcherProvider
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val random = SecureRandom()
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private var autoStopJob: Job? = null
+    @Volatile
+    private var lastActivityMs: Long = 0L
+    @Volatile
+    private var activePairingCode: String = ""
+
+    private val stagingDir: File by lazy {
+        File(context.cacheDir, "wifi_drop_staging").apply { mkdirs() }
+    }
 
     private val _state = MutableStateFlow(WifiDropState())
     val state: StateFlow<WifiDropState> = _state.asStateFlow()
 
     @Synchronized
-    fun start(port: Int = 8765) {
+    fun start(port: Int = 8765, autoStopMinutes: Int = 10) {
         if (_state.value.isRunning) return
         val ip = detectLocalIpv4Address() ?: "127.0.0.1"
-        runCatching {
+        val code = "%06d".format(random.nextInt(1_000_000))
+        val timeoutSec = autoStopMinutes.coerceIn(1, 60) * 60
+        try {
             val socket = ServerSocket(port)
             serverSocket = socket
+            activePairingCode = code
+            lastActivityMs = System.currentTimeMillis()
             val actualPort = socket.localPort
+            val baseUrl = "http://$ip:$actualPort/"
+            val pairUrl = "http://$ip:$actualPort/?code=$code"
+
             _state.value = WifiDropState(
                 isRunning = true,
-                url = "http://$ip:$actualPort/",
+                url = baseUrl,
+                pairingUrl = pairUrl,
+                pairingCode = code,
+                autoStopRemainingSec = timeoutSec,
+                pendingUploads = _state.value.pendingUploads,
                 receivedCount = _state.value.receivedCount,
                 lastReceivedFile = _state.value.lastReceivedFile
             )
@@ -260,7 +333,22 @@ class WifiDropServer @Inject constructor(
                     launch { handleClient(client) }
                 }
             }
-        }.onFailure { err ->
+            autoStopJob?.cancel()
+            autoStopJob = scope.launch {
+                val timeoutMs = timeoutSec * 1000L
+                while (isActive && _state.value.isRunning) {
+                    delay(1_000L)
+                    val elapsed = System.currentTimeMillis() - lastActivityMs
+                    val remaining = ((timeoutMs - elapsed) / 1000L).toInt().coerceAtLeast(0)
+                    _state.value = _state.value.copy(autoStopRemainingSec = remaining)
+                    if (remaining <= 0) {
+                        stop()
+                        break
+                    }
+                }
+            }
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("WifiDrop", "Failed to start server", err, "ERROR")
             _state.value = WifiDropState(
                 isRunning = false,
                 error = err.localizedMessage ?: "Unable to start Wi-Fi Drop server"
@@ -270,16 +358,78 @@ class WifiDropServer @Inject constructor(
 
     @Synchronized
     fun stop() {
+        autoStopJob?.cancel()
+        autoStopJob = null
         acceptJob?.cancel()
         acceptJob = null
-        runCatching { serverSocket?.close() }
+        try {
+            serverSocket?.close()
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("WifiDrop", "Socket close warning", err)
+        }
         serverSocket = null
-        _state.value = _state.value.copy(isRunning = false, url = null)
+        activePairingCode = ""
+        // Clean up any unapproved staging files so temporary uploads never leak disk space
+        _state.value.pendingUploads.forEach { pending ->
+            runCatching { File(pending.stagedFilePath).delete() }
+        }
+        _state.value = _state.value.copy(
+            isRunning = false,
+            url = null,
+            pairingUrl = null,
+            pairingCode = null,
+            autoStopRemainingSec = 0,
+            pendingUploads = emptyList()
+        )
+    }
+
+    suspend fun approveUpload(uploadId: String): Boolean = withContext(dispatchers.io) {
+        val target = _state.value.pendingUploads.firstOrNull { it.id == uploadId } ?: return@withContext false
+        val stagedFile = File(target.stagedFilePath)
+        if (!stagedFile.exists()) {
+            removePending(uploadId)
+            return@withContext false
+        }
+        val saved = FileInputStream(stagedFile).use { input ->
+            saveApprovedStream(target.fileName, input, stagedFile.length())
+        }
+        runCatching { stagedFile.delete() }
+        removePending(uploadId)
+        if (saved) {
+            _state.value = _state.value.copy(
+                receivedCount = _state.value.receivedCount + 1,
+                lastReceivedFile = target.fileName
+            )
+        }
+        saved
+    }
+
+    fun rejectUpload(uploadId: String) {
+        val target = _state.value.pendingUploads.firstOrNull { it.id == uploadId } ?: return
+        runCatching { File(target.stagedFilePath).delete() }
+        removePending(uploadId)
+    }
+
+    @Synchronized
+    private fun removePending(uploadId: String) {
+        _state.value = _state.value.copy(
+            pendingUploads = _state.value.pendingUploads.filterNot { it.id == uploadId }
+        )
+    }
+
+    internal fun isPairingCodeValid(candidate: String?): Boolean {
+        val expected = activePairingCode
+        if (expected.isEmpty() || candidate.isNullOrBlank()) return false
+        return MessageDigest.isEqual(
+            expected.toByteArray(Charsets.UTF_8),
+            candidate.trim().toByteArray(Charsets.UTF_8)
+        )
     }
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             s.soTimeout = 30_000
+            val senderIp = s.inetAddress?.hostAddress ?: "LAN device"
             val input = BufferedInputStream(s.getInputStream())
             val output = BufferedOutputStream(s.getOutputStream())
             val requestLine = readLineAscii(input) ?: return
@@ -289,36 +439,73 @@ class WifiDropServer @Inject constructor(
             val pathAndQuery = parts[1]
 
             var contentLength = 0L
+            var headerCode: String? = null
             while (true) {
                 val line = readLineAscii(input) ?: break
                 if (line.isEmpty()) break
                 if (line.startsWith("Content-Length:", ignoreCase = true)) {
                     contentLength = line.substringAfter(':').trim().toLongOrNull() ?: 0L
+                } else if (line.startsWith("X-Apex-Code:", ignoreCase = true)) {
+                    headerCode = line.substringAfter(':').trim()
                 }
             }
 
             if (method == "GET") {
+                lastActivityMs = System.currentTimeMillis()
                 sendHtmlResponse(output, 200, UPLOAD_PAGE_HTML)
             } else if (method == "POST" && pathAndQuery.startsWith("/upload")) {
-                val rawName = pathAndQuery.substringAfter("name=", "")
-                    .substringBefore('&')
-                    .let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
-                    .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
-                    .ifBlank { "drop_${System.currentTimeMillis()}.mp4" }
+                val queryCode = extractQueryParam(pathAndQuery, "code")
+                val suppliedCode = headerCode ?: queryCode
+                if (!isPairingCodeValid(suppliedCode)) {
+                    sendJsonResponse(output, 403, """{"ok":false,"error":"Invalid or missing 6-digit pairing code"}""")
+                    return
+                }
+                lastActivityMs = System.currentTimeMillis()
+
+                val rawName = extractQueryParam(pathAndQuery, "name")
+                    ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    ?.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "drop_${System.currentTimeMillis()}.mp4"
 
                 if (contentLength <= 0L || contentLength > 4L * 1024 * 1024 * 1024) {
                     sendJsonResponse(output, 400, """{"ok":false,"error":"Invalid file length"}""")
                     return
                 }
-                val saved = saveUploadedStream(rawName, input, contentLength)
-                if (saved) {
-                    _state.value = _state.value.copy(
-                        receivedCount = _state.value.receivedCount + 1,
-                        lastReceivedFile = rawName
+                val id = UUID.randomUUID().toString()
+                val stagedFile = File(stagingDir, "${id}_$rawName")
+                val stagedOk = try {
+                    FileOutputStream(stagedFile).use { out ->
+                        copyExactBytes(input, out, contentLength)
+                    }
+                    true
+                } catch (err: Throwable) {
+                    AppDiagnosticsLog.record("WifiDrop", "Failed staging upload $rawName", err, "ERROR")
+                    runCatching { stagedFile.delete() }
+                    false
+                }
+
+                if (stagedOk) {
+                    val pending = PendingWifiUpload(
+                        id = id,
+                        fileName = rawName,
+                        sizeBytes = stagedFile.length(),
+                        senderIp = senderIp,
+                        stagedFilePath = stagedFile.absolutePath
                     )
-                    sendJsonResponse(output, 200, """{"ok":true,"file":"$rawName"}""")
+                    synchronized(this) {
+                        _state.value = _state.value.copy(
+                            pendingUploads = _state.value.pendingUploads + pending
+                        )
+                    }
+                    sendJsonResponse(
+                        output,
+                        202,
+                        """{"ok":true,"status":"pending_approval","file":"$rawName"}"""
+                    )
                 } else {
-                    sendJsonResponse(output, 500, """{"ok":false,"error":"Storage write failed"}""")
+                    sendJsonResponse(output, 500, """{"ok":false,"error":"Staging write failed"}""")
                 }
             } else {
                 sendJsonResponse(output, 404, """{"ok":false,"error":"Not found"}""")
@@ -326,11 +513,19 @@ class WifiDropServer @Inject constructor(
         }
     }
 
-    private fun saveUploadedStream(fileName: String, input: InputStream, contentLength: Long): Boolean {
+    private fun extractQueryParam(pathAndQuery: String, key: String): String? {
+        val query = pathAndQuery.substringAfter('?', "")
+        if (query.isEmpty()) return null
+        return query.split('&')
+            .firstOrNull { it.startsWith("$key=") }
+            ?.substringAfter('=')
+    }
+
+    private fun saveApprovedStream(fileName: String, input: InputStream, contentLength: Long): Boolean {
         val mediaType = FormatUtils.detectMediaType(fileName, null) ?: MediaType.VIDEO
         val isAudio = mediaType == MediaType.AUDIO
         val mime = if (isAudio) "audio/*" else "video/*"
-        return runCatching {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val collection = if (isAudio) {
                     MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
@@ -368,7 +563,10 @@ class WifiDropServer @Inject constructor(
                 }
                 true
             }
-        }.getOrDefault(false)
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("WifiDrop", "Failed saving approved upload $fileName", err, "ERROR")
+            false
+        }
     }
 
     private fun copyExactBytes(input: InputStream, output: java.io.OutputStream, totalBytes: Long) {
@@ -406,8 +604,16 @@ class WifiDropServer @Inject constructor(
     }
 
     private fun sendJsonResponse(out: BufferedOutputStream, status: Int, json: String) {
+        val statusText = when (status) {
+            200 -> "OK"
+            202 -> "Accepted"
+            400 -> "Bad Request"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            else -> "Error"
+        }
         val body = json.toByteArray(Charsets.UTF_8)
-        val header = "HTTP/1.1 $status OK\r\nContent-Type: application/json\r\n" +
+        val header = "HTTP/1.1 $status $statusText\r\nContent-Type: application/json\r\n" +
             "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
         out.write(header.toByteArray(Charsets.US_ASCII))
         out.write(body)
@@ -431,22 +637,27 @@ class WifiDropServer @Inject constructor(
 body{background:#090B10;color:#EEF2FF;font-family:system-ui,sans-serif;max-width:520px;margin:40px auto;padding:20px}
 .card{background:#121726;border:1px solid #2A3550;border-radius:16px;padding:24px;text-align:center}
 h1{color:#00E5FF;margin-top:0;font-size:22px}
-input[type=file]{margin:18px 0;width:100%}
-button{background:#00E5FF;color:#081018;border:0;border-radius:10px;padding:12px 24px;font-weight:700;cursor:pointer}
+input[type=text],input[type=file]{margin:10px 0;width:100%;padding:10px;border-radius:8px;border:1px solid #334155;background:#0F172A;color:#F8FAFC;box-sizing:border-box}
+button{background:#00E5FF;color:#081018;border:0;border-radius:10px;padding:12px 24px;font-weight:700;cursor:pointer;margin-top:8px}
 #status{margin-top:14px;font-size:14px;color:#9FB4D9}
 </style></head>
 <body><div class="card"><h1>ApexMedia Wi-Fi File Drop</h1>
-<p>Send movies, music, or subtitles directly over local Wi-Fi (zero cables, zero cloud).</p>
-<input id="f" type="file" multiple><br><button onclick="send()">Upload to Phone</button>
+<p>Enter the 6-digit pairing code shown on your phone. Every file requires approval on the phone before saving.</p>
+<input id="code" type="text" maxlength="6" placeholder="6-digit pairing code">
+<input id="f" type="file" multiple><br><button onclick="send()">Send to Phone</button>
 <div id="status">Ready</div></div>
 <script>
+const params=new URLSearchParams(location.search);
+if(params.get('code')) document.getElementById('code').value=params.get('code');
 async function send(){
+  const code=document.getElementById('code').value.trim();
   const files=document.getElementById('f').files;
   const st=document.getElementById('status');
+  if(!code){st.textContent='Enter the 6-digit pairing code first.';return;}
   for(const file of files){
-    st.textContent='Uploading '+file.name+'...';
-    const r=await fetch('/upload?name='+encodeURIComponent(file.name),{method:'POST',body:file});
-    st.textContent=r.ok?'Uploaded '+file.name:'Failed: '+file.name;
+    st.textContent='Sending '+file.name+'...';
+    const r=await fetch('/upload?name='+encodeURIComponent(file.name)+'&code='+encodeURIComponent(code),{method:'POST',headers:{'X-Apex-Code':code},body:file});
+    st.textContent=r.ok?'Sent '+file.name+' — approve it on your phone!':(r.status===403?'Wrong pairing code (403)':'Failed: '+file.name);
   }
 }
 </script></body></html>

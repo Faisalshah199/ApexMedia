@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import android.util.LruCache
 import com.apexmedia.player.core.common.DispatcherProvider
 import com.apexmedia.player.core.common.FormatUtils
+import com.apexmedia.player.core.diagnostics.AppDiagnosticsLog
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.engine.lyrics.LrcLyricsParser
 import com.apexmedia.player.engine.lyrics.LyricsDocument
@@ -92,7 +93,7 @@ class MediaMetadataExtractor @Inject constructor(
     }
 
     private fun saveThumbToDisk(file: File, bitmap: Bitmap) {
-        runCatching {
+        try {
             val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Bitmap.CompressFormat.WEBP_LOSSY
             } else {
@@ -102,16 +103,75 @@ class MediaMetadataExtractor @Inject constructor(
             FileOutputStream(file).use { out ->
                 bitmap.compress(format, 76, out)
             }
-            pruneDiskThumbCacheIfNeeded()
+            enforceDiskCacheBudget(diskThumbDir, MAX_DISK_CACHE_BYTES, MAX_DISK_CACHE_FILES)
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("ThumbnailCache", "Failed saving disk thumbnail: ${err.localizedMessage}", err)
         }
     }
 
-    private fun pruneDiskThumbCacheIfNeeded() {
-        val files = diskThumbDir.listFiles() ?: return
-        if (files.size > 160) {
-            files.sortedBy { it.lastModified() }
-                .take(files.size - 120)
-                .forEach { runCatching { it.delete() } }
+    fun getThumbnailCacheSizeBytes(): Long {
+        val files = diskThumbDir.listFiles() ?: return 0L
+        return files.sumOf { it.length().coerceAtLeast(0L) }
+    }
+
+    fun getThumbnailCacheFileCount(): Int {
+        return diskThumbDir.listFiles()?.size ?: 0
+    }
+
+    fun clearThumbnailCache(): Long {
+        thumbnailCache.evictAll()
+        scrubFrameCache.evictAll()
+        var reclaimed = 0L
+        diskThumbDir.listFiles()?.forEach { file ->
+            val len = file.length()
+            if (file.delete()) {
+                reclaimed += len
+            }
+        }
+        return reclaimed
+    }
+
+    fun trimMemoryCaches(aggressive: Boolean) {
+        scrubFrameCache.evictAll()
+        if (aggressive) {
+            thumbnailCache.evictAll()
+            artworkCache.evictAll()
+        } else {
+            thumbnailCache.trimToSize(thumbnailCache.maxSize() / 2)
+            artworkCache.trimToSize(artworkCache.maxSize() / 2)
+        }
+    }
+
+    companion object {
+        const val MAX_DISK_CACHE_BYTES: Long = 32L * 1024L * 1024L
+        const val MAX_DISK_CACHE_FILES: Int = 400
+
+        /**
+         * Pure LRU eviction enforcing both [maxBytes] and [maxFiles] caps on [dir].
+         * Returns the number of evicted files.
+         */
+        fun enforceDiskCacheBudget(
+            dir: File,
+            maxBytes: Long = MAX_DISK_CACHE_BYTES,
+            maxFiles: Int = MAX_DISK_CACHE_FILES
+        ): Int {
+            val files = dir.listFiles()?.filter { it.isFile } ?: return 0
+            var totalBytes = files.sumOf { it.length().coerceAtLeast(0L) }
+            var remainingCount = files.size
+            if (totalBytes <= maxBytes && remainingCount <= maxFiles) return 0
+
+            val sortedOldestFirst = files.sortedBy { it.lastModified() }
+            var evicted = 0
+            for (file in sortedOldestFirst) {
+                if (totalBytes <= maxBytes && remainingCount <= maxFiles) break
+                val len = file.length().coerceAtLeast(0L)
+                if (file.delete()) {
+                    totalBytes = (totalBytes - len).coerceAtLeast(0L)
+                    remainingCount--
+                    evicted++
+                }
+            }
+            return evicted
         }
     }
 
@@ -127,6 +187,7 @@ class MediaMetadataExtractor @Inject constructor(
         if (diskFile.exists() && diskFile.length() > 0L) {
             val cached = runCatching { BitmapFactory.decodeFile(diskFile.absolutePath) }.getOrNull()
             if (cached != null) {
+                diskFile.setLastModified(System.currentTimeMillis())
                 thumbnailCache.put(item.id, cached)
                 return@withContext cached
             }

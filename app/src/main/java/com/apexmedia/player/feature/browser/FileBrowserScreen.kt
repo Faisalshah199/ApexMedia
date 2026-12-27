@@ -1,5 +1,7 @@
 package com.apexmedia.player.feature.browser
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,9 +13,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -31,21 +37,25 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,27 +64,35 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.apexmedia.player.R
 import com.apexmedia.player.core.common.FormatUtils
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.core.model.MediaType
 import com.apexmedia.player.core.model.NetworkShare
 import com.apexmedia.player.core.security.VaultAuthHelper
+import com.apexmedia.player.engine.network.CleartextHttpPolicy
 import com.apexmedia.player.engine.network.RemoteBrowseEntry
+import com.apexmedia.player.engine.network.WifiDropState
 import com.apexmedia.player.feature.library.BrowserFilter
 import com.apexmedia.player.feature.library.EmptyStateCard
 import com.apexmedia.player.feature.library.LibraryUiState
+import com.apexmedia.player.ui.components.SimpleQrCodeCanvas
 import com.apexmedia.player.ui.theme.AmberHighlight
 import com.apexmedia.player.ui.theme.EmeraldSuccess
 import com.apexmedia.player.ui.theme.SkyAccent
 
-private enum class BrowserMode(val label: String) {
-    LOCAL("Local"),
-    VAULT("Vault"),
-    LAN("LAN / NAS"),
-    WIFI_DROP("Wi-Fi Drop")
+enum class BrowserMode {
+    LOCAL,
+    VAULT,
+    LAN,
+    WIFI_DROP
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -92,6 +110,7 @@ fun FileBrowserScreen(
     onDeleteItems: (List<MediaItem>) -> Unit,
     onShareItems: (List<MediaItem>) -> Unit,
     modifier: Modifier = Modifier,
+    initialMode: BrowserMode = BrowserMode.LOCAL,
     onLockInVault: (String, Boolean, String) -> Unit = { _, _, _ -> },
     onRemoveFromVault: (String) -> Unit = {},
     onSetVaultUnlocked: (Boolean) -> Unit = {},
@@ -102,18 +121,44 @@ fun FileBrowserScreen(
     onBrowseNetworkShare: (NetworkShare, String, String) -> Unit = { _, _, _ -> },
     onCloseLanBrowser: () -> Unit = {},
     onPlayRemoteEntry: (RemoteBrowseEntry) -> Unit = {},
-    onToggleWifiDrop: () -> Unit = {}
+    onToggleWifiDrop: () -> Unit = {},
+    onApproveWifiUpload: (String) -> Unit = {},
+    onRejectWifiUpload: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    var browserMode by remember { mutableStateOf(BrowserMode.LOCAL) }
+    var browserMode by remember { mutableStateOf(initialMode) }
     var confirmDeleteItems by remember { mutableStateOf<List<MediaItem>?>(null) }
     var renameTarget by remember { mutableStateOf<MediaItem?>(null) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showAddShareDialog by remember { mutableStateOf(false) }
     var pinError by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(initialMode) {
+        browserMode = initialMode
+    }
+
     val activeFolder = uiState.activeFolderPath
     val selectedItems = uiState.folderItems.filter { it.id in uiState.selectedIds }
+
+    // Hierarchical Back inside Folders tab: close dialogs/selection/subfolder before letting root handle Quit
+    val hasLocalBackTarget = confirmDeleteItems != null ||
+        renameTarget != null ||
+        showPinDialog ||
+        showAddShareDialog ||
+        (browserMode == BrowserMode.LOCAL && (uiState.isSelectionMode || activeFolder != null)) ||
+        (browserMode == BrowserMode.LAN && uiState.activeNetworkShare != null)
+
+    BackHandler(enabled = hasLocalBackTarget) {
+        when {
+            confirmDeleteItems != null -> confirmDeleteItems = null
+            renameTarget != null -> renameTarget = null
+            showPinDialog -> showPinDialog = false
+            showAddShareDialog -> showAddShareDialog = false
+            browserMode == BrowserMode.LOCAL && uiState.isSelectionMode -> onClearSelection()
+            browserMode == BrowserMode.LOCAL && activeFolder != null -> onOpenFolder(null)
+            browserMode == BrowserMode.LAN && uiState.activeNetworkShare != null -> onCloseLanBrowser()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -132,27 +177,27 @@ fun FileBrowserScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClearSelection) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear Selection")
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_clear))
                     }
                     Text("${selectedItems.size} selected", style = MaterialTheme.typography.titleLarge)
                 }
                 Row {
                     if (selectedItems.size == 1) {
                         IconButton(onClick = { renameTarget = selectedItems.first() }) {
-                            Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename")
+                            Icon(Icons.Default.DriveFileRenameOutline, contentDescription = stringResource(R.string.action_rename))
                         }
                     }
                     IconButton(onClick = {
                         selectedItems.forEach { onLockInVault(it.id, false, it.title) }
                         onClearSelection()
                     }) {
-                        Icon(Icons.Default.Lock, contentDescription = "Lock in Private Vault", tint = AmberHighlight)
+                        Icon(Icons.Default.Lock, contentDescription = stringResource(R.string.browser_vault_title), tint = AmberHighlight)
                     }
                     IconButton(onClick = { onShareItems(selectedItems) }) {
-                        Icon(Icons.Default.Share, contentDescription = "Share")
+                        Icon(Icons.Default.Share, contentDescription = stringResource(R.string.action_share))
                     }
                     IconButton(onClick = { confirmDeleteItems = selectedItems }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -167,19 +212,20 @@ fun FileBrowserScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     if (browserMode == BrowserMode.LOCAL && activeFolder != null) {
                         IconButton(onClick = { onOpenFolder(null) }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Up to Folders")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
                         }
                     } else if (browserMode == BrowserMode.LAN && uiState.activeNetworkShare != null) {
                         IconButton(onClick = onCloseLanBrowser) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Shares")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
                         }
                     }
                     Text(
                         text = when {
-                            browserMode == BrowserMode.LOCAL -> activeFolder?.substringAfterLast('/')?.ifBlank { activeFolder } ?: "Folders"
-                            browserMode == BrowserMode.VAULT -> "Private Vault"
-                            browserMode == BrowserMode.LAN -> uiState.activeNetworkShare?.name ?: "LAN & WebDAV Shares"
-                            else -> "Wi-Fi File Drop"
+                            browserMode == BrowserMode.LOCAL -> activeFolder?.substringAfterLast('/')?.ifBlank { activeFolder }
+                                ?: stringResource(R.string.browser_folders_title)
+                            browserMode == BrowserMode.VAULT -> stringResource(R.string.browser_vault_title)
+                            browserMode == BrowserMode.LAN -> uiState.activeNetworkShare?.name ?: stringResource(R.string.browser_lan_title)
+                            else -> stringResource(R.string.browser_wifi_title)
                         },
                         style = MaterialTheme.typography.headlineMedium,
                         maxLines = 1,
@@ -223,10 +269,16 @@ fun FileBrowserScreen(
                 .padding(bottom = 8.dp)
         ) {
             BrowserMode.entries.forEach { mode ->
+                val labelRes = when (mode) {
+                    BrowserMode.LOCAL -> R.string.browser_mode_local
+                    BrowserMode.VAULT -> R.string.browser_mode_vault
+                    BrowserMode.LAN -> R.string.browser_mode_lan
+                    BrowserMode.WIFI_DROP -> R.string.browser_mode_wifi
+                }
                 FilterChip(
                     selected = browserMode == mode,
                     onClick = { browserMode = mode },
-                    label = { Text(mode.label, maxLines = 1) },
+                    label = { Text(stringResource(labelRes), maxLines = 1) },
                     modifier = Modifier.testTag("browser_mode_${mode.name}")
                 )
             }
@@ -253,7 +305,9 @@ fun FileBrowserScreen(
                     if (uiState.folders.isEmpty()) {
                         EmptyStateCard(
                             title = "No media folders discovered",
-                            subtitle = "Tap the Add Folder icon to mount SD card / USB / external folders via Android SAF."
+                            subtitle = "Mount SD card / USB / external folders via Android SAF.",
+                            primaryActionLabel = "Add SAF Folder",
+                            onPrimaryAction = onPickSafFolder
                         )
                     } else {
                         LazyColumn(
@@ -272,7 +326,11 @@ fun FileBrowserScreen(
                                         modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                                        Icon(
+                                            Icons.Default.Folder,
+                                            contentDescription = stringResource(R.string.cd_folder_icon),
+                                            tint = MaterialTheme.colorScheme.tertiary
+                                        )
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(folder.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -334,7 +392,11 @@ fun FileBrowserScreen(
                                                 item.mediaType == MediaType.VIDEO -> Icons.Default.Movie
                                                 else -> Icons.Default.MusicNote
                                             },
-                                            contentDescription = null,
+                                            contentDescription = when {
+                                                isSelected -> stringResource(R.string.cd_selected_icon)
+                                                item.mediaType == MediaType.VIDEO -> stringResource(R.string.cd_video_icon)
+                                                else -> stringResource(R.string.cd_audio_icon)
+                                            },
                                             tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Spacer(Modifier.width(12.dp))
@@ -358,6 +420,7 @@ fun FileBrowserScreen(
                 PrivateVaultPane(
                     isUnlocked = uiState.isVaultUnlocked,
                     hasPin = !uiState.settings.vaultPinHash.isNullOrBlank(),
+                    autoLockMinutes = uiState.settings.vaultAutoLockMinutes,
                     entries = uiState.vaultEntries,
                     onRequestUnlock = {
                         VaultAuthHelper.authenticateWithBiometric(
@@ -400,7 +463,9 @@ fun FileBrowserScreen(
                 WifiDropPane(
                     state = uiState.wifiDropState,
                     offlineOnly = uiState.settings.offlineOnlyMode,
-                    onToggle = onToggleWifiDrop
+                    onToggle = onToggleWifiDrop,
+                    onApproveUpload = onApproveWifiUpload,
+                    onRejectUpload = onRejectWifiUpload
                 )
             }
         }
@@ -421,10 +486,10 @@ fun FileBrowserScreen(
                 TextButton(onClick = {
                     onDeleteItems(itemsToDelete)
                     confirmDeleteItems = null
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }) { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDeleteItems = null }) { Text("Cancel") }
+                TextButton(onClick = { confirmDeleteItems = null }) { Text(stringResource(R.string.action_cancel)) }
             }
         )
     }
@@ -447,18 +512,23 @@ fun FileBrowserScreen(
                 TextButton(onClick = {
                     if (newName.isNotBlank()) onRenameItem(target, newName.trim())
                     renameTarget = null
-                }) { Text("Rename") }
+                }) { Text(stringResource(R.string.action_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { renameTarget = null }) { Text(stringResource(R.string.action_cancel)) }
             }
         )
     }
 
-    // Vault PIN Setup / Unlock Dialog
+    // Hardened Vault PIN Setup / Unlock Dialog (PBKDF2-HMAC-SHA256 + Wrong-Attempt Lockout)
     if (showPinDialog) {
         val hasExistingPin = !uiState.settings.vaultPinHash.isNullOrBlank()
         var pinInput by remember { mutableStateOf("") }
+        val lockout = uiState.vaultLockoutStatus
+        val remainingLockSec = ((lockout.remainingLockoutMs() + 999L) / 1000L).toInt()
+        val isLockedOut = remainingLockSec > 0
+        val lockoutMsg = if (isLockedOut) stringResource(R.string.vault_lockout_message, remainingLockSec) else null
+
         AlertDialog(
             onDismissRequest = { showPinDialog = false },
             title = { Text(if (hasExistingPin && !uiState.isVaultUnlocked) "Enter Vault PIN" else "Set Private Vault PIN") },
@@ -468,46 +538,58 @@ fun FileBrowserScreen(
                         value = pinInput,
                         onValueChange = { pinInput = it.filter(Char::isDigit).take(8) },
                         label = { Text("4–8 Digit PIN") },
+                        enabled = !isLockedOut,
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.testTag("vault_pin_input")
                     )
-                    pinError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+                    (lockoutMsg ?: pinError)?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.testTag("vault_pin_error")
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (pinInput.length < 4) {
-                        pinError = "Enter at least 4 digits"
-                        return@TextButton
-                    }
-                    if (hasExistingPin && !uiState.isVaultUnlocked) {
-                        if (onVerifyVaultPin(pinInput)) {
+                TextButton(
+                    enabled = !isLockedOut,
+                    onClick = {
+                        if (pinInput.length < 4) {
+                            pinError = "Enter at least 4 digits"
+                            return@TextButton
+                        }
+                        if (hasExistingPin && !uiState.isVaultUnlocked) {
+                            if (onVerifyVaultPin(pinInput)) {
+                                showPinDialog = false
+                                pinError = null
+                            } else {
+                                pinError = "Incorrect PIN (attempts tracked for security)"
+                            }
+                        } else {
+                            onSetVaultPin(pinInput)
+                            onSetVaultUnlocked(true)
                             showPinDialog = false
                             pinError = null
-                        } else {
-                            pinError = "Incorrect PIN"
                         }
-                    } else {
-                        onSetVaultPin(pinInput)
-                        onSetVaultUnlocked(true)
-                        showPinDialog = false
-                        pinError = null
                     }
-                }) { Text(if (hasExistingPin && !uiState.isVaultUnlocked) "Unlock" else "Save PIN") }
+                ) { Text(if (hasExistingPin && !uiState.isVaultUnlocked) stringResource(R.string.action_unlock) else "Save PIN") }
             },
             dismissButton = {
-                TextButton(onClick = { showPinDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showPinDialog = false }) { Text(stringResource(R.string.action_cancel)) }
             }
         )
     }
 
-    // Add LAN / WebDAV Share Dialog
+    // Add LAN / WebDAV Share Dialog with Cleartext HTTP Warning
     if (showAddShareDialog) {
         var name by remember { mutableStateOf("") }
-        var baseUrl by remember { mutableStateOf("http://192.168.1.") }
+        var baseUrl by remember { mutableStateOf("https://192.168.1.") }
         var protocol by remember { mutableStateOf("WEBDAV") }
         var username by remember { mutableStateOf("") }
+        val httpWarning = remember(baseUrl) { CleartextHttpPolicy.warningForUrl(baseUrl) }
         AlertDialog(
             onDismissRequest = { showAddShareDialog = false },
             title = { Text("Add LAN / NAS Share") },
@@ -518,7 +600,23 @@ fun FileBrowserScreen(
                         FilterChip(selected = protocol == "HTTP_INDEX", onClick = { protocol = "HTTP_INDEX" }, label = { Text("HTTP Index") })
                     }
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Share Name (e.g. Home NAS)") }, singleLine = true)
-                    OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL (http://192.168.1.10:8080/media/)") }, singleLine = true)
+                    OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL (https:// or http:// LAN)") }, singleLine = true)
+                    if (httpWarning != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AmberHighlight.copy(alpha = 0.14f),
+                            border = BorderStroke(0.8.dp, AmberHighlight.copy(alpha = 0.6f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Warning, contentDescription = stringResource(R.string.cd_warning), tint = AmberHighlight, modifier = Modifier.size(16.dp))
+                                Text(httpWarning, style = MaterialTheme.typography.labelSmall, color = AmberHighlight)
+                            }
+                        }
+                    }
                     OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Username (optional)") }, singleLine = true)
                 }
             },
@@ -528,10 +626,10 @@ fun FileBrowserScreen(
                         onAddNetworkShare(name, protocol, baseUrl, username)
                         showAddShareDialog = false
                     }
-                }) { Text("Save") }
+                }) { Text(stringResource(R.string.action_save)) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddShareDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showAddShareDialog = false }) { Text(stringResource(R.string.action_cancel)) }
             }
         )
     }
@@ -541,6 +639,7 @@ fun FileBrowserScreen(
 private fun PrivateVaultPane(
     isUnlocked: Boolean,
     hasPin: Boolean,
+    autoLockMinutes: Int,
     entries: List<com.apexmedia.player.core.database.VaultEntryEntity>,
     onRequestUnlock: () -> Unit,
     onLockNow: () -> Unit,
@@ -558,7 +657,7 @@ private fun PrivateVaultPane(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(
                         imageVector = if (isUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.cd_vault_status),
                         tint = if (isUnlocked) EmeraldSuccess else AmberHighlight
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -566,8 +665,9 @@ private fun PrivateVaultPane(
                             if (isUnlocked) "Vault Unlocked (Hidden Media Visible)" else "Vault Locked (${entries.size} Protected)",
                             style = MaterialTheme.typography.titleMedium
                         )
+                        val autoLockLabel = if (autoLockMinutes == 0) "Locks immediately on app leave" else "Auto-locks after ${autoLockMinutes}m"
                         Text(
-                            "Locked folders & files are hidden from Videos, Music, Search, and Continue Watching until unlocked via Biometrics or PIN.",
+                            "Salted PBKDF2-HMAC-SHA256 + Biometrics • $autoLockLabel.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -657,12 +757,10 @@ private fun LanNetworkBrowserPane(
             if (shares.isEmpty()) {
                 EmptyStateCard(
                     title = "No LAN / NAS Shares Configured",
-                    subtitle = "Tap + to connect a local WebDAV or HTTP media share from your PC, router, or NAS."
+                    subtitle = "Connect a local WebDAV or HTTP media share from your PC, router, or NAS.",
+                    primaryActionLabel = "Add LAN / WebDAV Share",
+                    onPrimaryAction = onAddShare
                 )
-                Spacer(Modifier.height(10.dp))
-                Button(onClick = onAddShare, modifier = Modifier.fillMaxWidth()) {
-                    Text("Add LAN / WebDAV Share")
-                }
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(bottom = 96.dp),
@@ -679,7 +777,7 @@ private fun LanNetworkBrowserPane(
                                 modifier = Modifier.padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Lan, contentDescription = null, tint = SkyAccent)
+                                Icon(Icons.Default.Lan, contentDescription = stringResource(R.string.cd_lan_share), tint = SkyAccent)
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(share.name, style = MaterialTheme.typography.titleMedium)
@@ -692,7 +790,7 @@ private fun LanNetworkBrowserPane(
                                     )
                                 }
                                 IconButton(onClick = { onDeleteShare(share.id) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete Share")
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete))
                                 }
                             }
                         }
@@ -721,7 +819,11 @@ private fun LanNetworkBrowserPane(
                                         entry.mediaType == MediaType.AUDIO -> Icons.Default.MusicNote
                                         else -> Icons.Default.Movie
                                     },
-                                    contentDescription = null,
+                                    contentDescription = when {
+                                        entry.isDirectory -> stringResource(R.string.cd_folder_icon)
+                                        entry.mediaType == MediaType.AUDIO -> stringResource(R.string.cd_audio_icon)
+                                        else -> stringResource(R.string.cd_video_icon)
+                                    },
                                     tint = if (entry.isDirectory) AmberHighlight else SkyAccent
                                 )
                                 Spacer(Modifier.width(12.dp))
@@ -746,47 +848,167 @@ private fun LanNetworkBrowserPane(
 
 @Composable
 private fun WifiDropPane(
-    state: com.apexmedia.player.engine.network.WifiDropState,
+    state: WifiDropState,
     offlineOnly: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    onApproveUpload: (String) -> Unit,
+    onRejectUpload: (String) -> Unit
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .testTag("wifi_drop_pane")
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 96.dp)
+            .testTag("wifi_drop_pane"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Default.Wifi, contentDescription = null, tint = if (state.isRunning) EmeraldSuccess else SkyAccent)
-                Column {
-                    Text("Temporary Wi-Fi File Drop", style = MaterialTheme.typography.titleLarge)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(
+                        Icons.Default.Wifi,
+                        contentDescription = stringResource(R.string.cd_wifi_drop),
+                        tint = if (state.isRunning) EmeraldSuccess else SkyAccent
+                    )
+                    Column {
+                        Text(stringResource(R.string.browser_wifi_title), style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Pairing-code protected local upload server with manual per-file approval & inactivity auto-stop.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (state.isRunning && state.url != null) {
+                    val qrPayload = state.pairingUrl ?: state.url
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SimpleQrCodeCanvas(
+                            content = qrPayload,
+                            contentDescription = stringResource(R.string.cd_qr_code),
+                            modifier = Modifier.testTag("wifi_drop_qr_code")
+                        )
+                        Text(
+                            stringResource(R.string.wifi_qr_caption),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Text(state.url, style = MaterialTheme.typography.titleMedium, color = EmeraldSuccess)
+
+                    state.pairingCode?.let { code ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SkyAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, SkyAccent.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wifi_drop_pairing_code")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(stringResource(R.string.wifi_pairing_code_label), style = MaterialTheme.typography.labelSmall, color = SkyAccent)
+                                Text(
+                                    text = code.chunked(3).joinToString(" "),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SkyAccent
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.autoStopRemainingSec > 0) {
+                        val mins = state.autoStopRemainingSec / 60
+                        val secs = state.autoStopRemainingSec % 60
+                        val timerLabel = "%d:%02d".format(mins, secs)
+                        Text(
+                            stringResource(R.string.wifi_auto_stop_remaining, timerLabel),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AmberHighlight,
+                            modifier = Modifier.testTag("wifi_drop_auto_stop_timer")
+                        )
+                    }
+
                     Text(
-                        "Send movies, music & subtitles from any PC/phone browser over local Wi-Fi. Closes socket cleanly when off (0% idle battery).",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Approved files this session: ${state.receivedCount}" +
+                            (state.lastReceivedFile?.let { " • Last: $it" } ?: ""),
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                Button(
+                    onClick = onToggle,
+                    enabled = !offlineOnly || state.isRunning,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("wifi_drop_toggle_btn")
+                ) {
+                    Text(
+                        if (state.isRunning) stringResource(R.string.wifi_stop_server)
+                        else stringResource(R.string.wifi_start_server)
+                    )
+                }
             }
-            if (state.isRunning && state.url != null) {
-                Text("Open in browser:", style = MaterialTheme.typography.labelMedium)
-                Text(state.url, style = MaterialTheme.typography.titleLarge, color = EmeraldSuccess)
-                Text(
-                    "Files received this session: ${state.receivedCount}" +
-                        (state.lastReceivedFile?.let { " • Last: $it" } ?: ""),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-            Button(
-                onClick = onToggle,
-                enabled = !offlineOnly || state.isRunning,
+        }
+
+        // Per-file Incoming Upload Approval Queue
+        if (state.pendingUploads.isNotEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, AmberHighlight.copy(alpha = 0.6f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("wifi_drop_toggle_btn")
+                    .testTag("wifi_drop_pending_queue")
             ) {
-                Text(if (state.isRunning) "Stop Wi-Fi Drop Server" else "Start Temporary Wi-Fi Drop Server")
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        stringResource(R.string.wifi_pending_uploads_title, state.pendingUploads.size),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AmberHighlight
+                    )
+                    Text(
+                        stringResource(R.string.wifi_pending_uploads_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    state.pendingUploads.forEach { upload ->
+                        HorizontalDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(upload.fileName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${FormatUtils.formatFileSize(upload.sizeBytes)} • from ${upload.senderIp}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onApproveUpload(upload.id) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("wifi_approve_${upload.id}")
+                                ) { Text(stringResource(R.string.action_approve)) }
+                                OutlinedButton(
+                                    onClick = { onRejectUpload(upload.id) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("wifi_reject_${upload.id}")
+                                ) { Text(stringResource(R.string.action_reject)) }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

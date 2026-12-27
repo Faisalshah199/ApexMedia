@@ -3,12 +3,15 @@ package com.apexmedia.player
 import com.apexmedia.player.core.common.DispatcherProvider
 import com.apexmedia.player.core.database.ApexDatabase
 import com.apexmedia.player.core.datastore.SettingsRepository
+import com.apexmedia.player.core.model.AppLanguage
 import com.apexmedia.player.core.model.AppSettings
+import com.apexmedia.player.core.model.BackBehaviorMode
 import com.apexmedia.player.core.model.DecoderMode
 import com.apexmedia.player.core.model.DspConfig
 import com.apexmedia.player.core.model.GestureHudConfig
 import com.apexmedia.player.core.model.SubtitleStyle
 import com.apexmedia.player.core.model.ThemePreset
+import com.apexmedia.player.core.model.UpdateChannel
 import com.apexmedia.player.core.storage.FileOperationsManager
 import com.apexmedia.player.core.storage.MediaStorageScanner
 import com.apexmedia.player.data.repository.MediaLibraryRepository
@@ -26,6 +29,8 @@ class FakeSettingsRepository(
     override suspend fun updateDefaultDecoderMode(mode: DecoderMode) = stateFlow.update { it.copy(defaultDecoderMode = mode) }
     override suspend fun updateDoubleTapSeekSeconds(seconds: Int) = stateFlow.update { it.copy(doubleTapSeekSeconds = seconds) }
     override suspend fun updateResumeOnConnect(enabled: Boolean) = stateFlow.update { it.copy(resumeOnConnect = enabled) }
+    override suspend fun updateBackgroundPlayEnabled(enabled: Boolean) = stateFlow.update { it.copy(backgroundPlayEnabled = enabled) }
+    override suspend fun updateBackBehaviorMode(mode: BackBehaviorMode) = stateFlow.update { it.copy(backBehaviorMode = mode) }
     override suspend fun updateShowHiddenFiles(show: Boolean) = stateFlow.update { it.copy(showHiddenFiles = show) }
     override suspend fun updateAutoResumeVideos(enabled: Boolean) = stateFlow.update { it.copy(autoResumeVideos = enabled) }
     override suspend fun updateGaplessPlayback(enabled: Boolean) = stateFlow.update { it.copy(gaplessPlayback = enabled) }
@@ -41,7 +46,12 @@ class FakeSettingsRepository(
     override suspend fun updateLowBatteryGuard(enabled: Boolean) = stateFlow.update { it.copy(lowBatteryGuard = enabled) }
     override suspend fun updateAudiobookAutoMode(enabled: Boolean) = stateFlow.update { it.copy(audiobookAutoMode = enabled) }
     override suspend fun updateGithubUpdateRepo(repo: String) = stateFlow.update { it.copy(githubUpdateRepo = repo) }
+    override suspend fun updateUpdateChannel(channel: UpdateChannel) = stateFlow.update { it.copy(updateChannel = channel) }
     override suspend fun updateVaultPinHash(pinHash: String?) = stateFlow.update { it.copy(vaultPinHash = pinHash) }
+    override suspend fun updateVaultAutoLockMinutes(minutes: Int) = stateFlow.update { it.copy(vaultAutoLockMinutes = minutes) }
+    override suspend fun updateWifiDropAutoStopMinutes(minutes: Int) = stateFlow.update { it.copy(wifiDropAutoStopMinutes = minutes) }
+    override suspend fun updateAppLanguage(language: AppLanguage) = stateFlow.update { it.copy(appLanguage = language) }
+    override suspend fun updateHasCompletedOnboarding(completed: Boolean) = stateFlow.update { it.copy(hasCompletedOnboarding = completed) }
     override suspend fun restoreAllSettings(settings: AppSettings) {
         stateFlow.value = settings
     }

@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Core App & System -->
+    <string name="app_name">ApexMedia</string>
+    <string name="notification_channel_name">میڈیا پلے بیک</string>
+    <string name="notification_channel_description">چلنے والی آڈیو اور ویڈیو کے کنٹرولز</string>
+    <string name="action_stop">روکیں</string>
+
+    <!-- Navigation Destinations -->
+    <string name="nav_videos">ویڈیوز</string>
+    <string name="nav_music">موسیقی</string>
+    <string name="nav_folders">فولڈرز</string>
+    <string name="nav_queue">قطار</string>
+    <string name="nav_settings">ترتیبات</string>
+
+    <!-- Common Actions -->
+    <string name="action_play">چلائیں</string>
+    <string name="action_pause">وقفہ</string>
+    <string name="action_resume">جاری رکھیں</string>
+    <string name="action_next">اگلا</string>
+    <string name="action_previous">پچھلا</string>
+    <string name="action_close">بند کریں</string>
+    <string name="action_cancel">منسوخ کریں</string>
+    <string name="action_save">محفوظ کریں</string>
+    <string name="action_create">بنائیں</string>
+    <string name="action_delete">حذف کریں</string>
+    <string name="action_rename">نام تبدیل کریں</string>
+    <string name="action_share">شیئر کریں</string>
+    <string name="action_unlock">ان لاک کریں</string>
+    <string name="action_approve">منظور کریں</string>
+    <string name="action_reject">مسترد کریں</string>
+    <string name="action_clear">صاف کریں</string>
+    <string name="action_reset">ری سیٹ</string>
+    <string name="action_play_next">اگلا چلائیں</string>
+    <string name="action_add_to_queue">قطار میں شامل کریں</string>
+    <string name="action_add_to_playlist">پلے لسٹ میں شامل کریں</string>
+    <string name="action_add_favorite">پسندیدہ میں شامل کریں</string>
+    <string name="action_remove_favorite">پسندیدہ سے ہٹائیں</string>
+    <string name="action_shuffle_all">سب شفل کریں</string>
+    <string name="action_rescan_library">میڈیا اسکین کریں</string>
+    <string name="action_open_stream">اسٹریم کھولیں</string>
+    <string name="action_save_stream">اسٹریم بک مارک محفوظ کریں</string>
+    <string name="action_continue">آگے بڑھیں</string>
+    <string name="action_skip">چھوڑیں</string>
+    <string name="action_finish_setup">شروع کریں</string>
+
+    <!-- Back Behavior, Background Play & Quit Dialog -->
+    <string name="quit_dialog_title">ApexMedia بند کریں؟</string>
+    <string name="quit_dialog_message">پلے بیک روکیں، میڈیا سروسز بند کریں اور ایپ سے صاف طور پر باہر نکلیں۔</string>
+    <string name="quit_dialog_transfer_warning">جاری ٹرانسفر رک جائے گا: %1$s</string>
+    <string name="quit_action_quit">بند کریں</string>
+    <string name="quit_action_keep_playing">چلتے رہنے دیں</string>
+
+    <string name="section_back_and_bg">بیک بٹن اور بیک گراؤنڈ پلے</string>
+    <string name="setting_bg_play_title">بیک گراؤنڈ پلے اور ہوم پر PiP</string>
+    <string name="setting_bg_play_subtitle">بطور ڈیفالٹ بند ہے۔ بند ہونے پر بیک دبانے سے پلے بیک مکمل رک جاتا ہے۔</string>
+    <string name="setting_back_behavior_title">پلیئر بیک بٹن کا رویہ</string>
+    <string name="back_mode_smart">اسمارٹ ڈیفالٹ</string>
+    <string name="back_mode_always_stop">ہمیشہ روکیں اور نکلیں</string>
+    <string name="back_mode_minimize">بیک گراؤنڈ میں کم کریں</string>
+
+    <!-- App Language & RTL -->
+    <string name="section_language_accessibility">زبان اور رسائی</string>
+    <string name="setting_app_language_title">ایپ کی زبان</string>
+    <string name="lang_system">سسٹم ڈیفالٹ</string>
+    <string name="lang_english">English</string>
+    <string name="lang_urdu">اردو</string>
+    <string name="lang_arabic">العربية</string>
+    <string name="setting_haptics_title">ہپٹک فیڈ بیک</string>
+    <string name="setting_haptics_subtitle">پلیئر کنٹرولز اور اسکرین لاک پر ہلکی وائبریشن۔</string>
+    <string name="setting_large_controls_title">بڑے پلیئر کنٹرولز</string>
+    <string name="setting_large_controls_subtitle">آسان استعمال کے لیے پلے، پاز اور اسکیپ بٹن بڑے کرتا ہے۔</string>
+
+    <!-- First-Run Onboarding -->
+    <string name="onboarding_title_welcome">ApexMedia میں خوش آمدید</string>
+    <string name="onboarding_body_welcome">ہلکا پھلکا، مکمل آف لائن ویڈیو اور ہائی ریز میوزک پلیئر — بغیر اشتہارات اور بغیر ٹریکنگ۔</string>
+    <string name="onboarding_title_permissions">محفوظ میڈیا رسائی</string>
+    <string name="onboarding_body_permissions">ApexMedia صرف آپ کے منتخب کردہ میڈیا فولڈرز پڑھتا ہے۔ کوئی ڈیٹا آلہ سے باہر نہیں جاتا۔</string>
+    <string name="onboarding_title_controls">بیک کنٹرول اور بیٹری تحفظ</string>
+    <string name="onboarding_body_controls">پلیئر میں بیک دبانے سے پلے بیک رک جاتا ہے اور آخری پوزیشن محفوظ ہو جاتی ہے۔</string>
+    <string name="onboarding_grant_permissions">میڈیا اجازت دیں</string>
+
+    <!-- Library Screens -->
+    <string name="library_header_stats">%1$d ویڈیوز • %2$d آڈیو • آف لائن پرو</string>
+    <string name="music_studio_title">میوزک اسٹوڈیو</string>
+    <string name="music_header_stats">%1$d ٹریکس • ہائی ریز اور گیپ لیس DSP</string>
+    <string name="search_videos_placeholder">ویڈیوز، سیریز، فولڈرز تلاش کریں…</string>
+    <string name="search_music_placeholder">گانے، البمز، فنکار تلاش کریں…</string>
+    <string name="filter_all">سب</string>
+    <string name="filter_series">سیریز</string>
+    <string name="continue_watching">دیکھنا جاری رکھیں</string>
+    <string name="all_videos">تمام ویڈیوز</string>
+    <string name="empty_videos_title">ابھی کوئی مقامی ویڈیو نہیں ملی</string>
+    <string name="empty_videos_subtitle">میڈیا کی اجازت دیں، فولڈرز میں SD/USB شامل کریں، یا اسٹریم لنک کھولیں۔</string>
+    <string name="empty_audio_title">کوئی آڈیو ٹریک نہیں ملا</string>
+    <string name="empty_audio_subtitle">FLAC، ALAC، WAV، Opus، OGG، AAC اور MP3 مع 10-بینڈ EQ کی مکمل حمایت۔</string>
+    <string name="empty_playlists_title">ابھی کوئی پلے لسٹ نہیں</string>
+    <string name="empty_playlists_subtitle">نئی پلے لسٹ بنائیں یا موجودہ قطار کو محفوظ کریں۔</string>
+    <string name="playlist_new_title">نئی پلے لسٹ</string>
+    <string name="playlist_name_label">پلے لسٹ کا نام</string>
+    <string name="playlist_add_track_title">\"%1$s\" پلے لسٹ میں شامل کریں</string>
+    <string name="playlist_create_first_hint">پہلے پلے لسٹ ٹیب میں ایک پلے لسٹ بنائیں۔</string>
+    <string name="stream_dialog_title">نیٹ ورک اور محفوظ اسٹریمز</string>
+    <string name="stream_offline_only_warning">آف لائن موڈ فعال ہے۔ اسٹریم چلانے کے لیے اسے ترتیبات میں بند کریں۔</string>
+    <string name="stream_url_label">اسٹریم یو آر ایل (HLS / DASH / RTSP / HTTP)</string>
+    <string name="stream_title_optional">عنوان (اختیاری)</string>
+    <string name="saved_streams_heading">محفوظ اسٹریمز</string>
+
+    <!-- File Browser, Vault & Wi-Fi Drop Security -->
+    <string name="browser_folders_title">فولڈرز</string>
+    <string name="browser_vault_title">پرائیویٹ والٹ</string>
+    <string name="browser_lan_title">LAN اور WebDAV شیئرز</string>
+    <string name="browser_wifi_title">وائی فائی فائل ڈراپ</string>
+    <string name="browser_mode_local">مقامی</string>
+    <string name="browser_mode_vault">والٹ</string>
+    <string name="browser_mode_lan">LAN / NAS</string>
+    <string name="browser_mode_wifi">وائی فائی ڈراپ</string>
+    <string name="vault_lockout_message">غلط PIN کی بہت سی کوششیں۔ %1$d سیکنڈ بعد دوبارہ کوشش کریں۔</string>
+    <string name="vault_auto_lock_title">والٹ آٹو لاک ٹائمر</string>
+    <string name="wifi_auto_stop_title">وائی فائی ڈراپ آٹو اسٹاپ ٹائمر</string>
+    <string name="wifi_pairing_code_label">پیئرنگ کوڈ (اپ لوڈ کے لیے ضروری)</string>
+    <string name="wifi_qr_caption">براؤزر میں QR اسکین کریں یا 6 ہندسوں کا کوڈ درج کریں</string>
+    <string name="wifi_auto_stop_remaining">غیر فعالیت پر %1$s میں خودکار بند</string>
+    <string name="wifi_pending_uploads_title">زیر التواء فائلیں (%1$d)</string>
+    <string name="wifi_pending_uploads_hint">محفوظ کرنے سے پہلے ہر فائل کی منظوری دیں۔</string>
+    <string name="wifi_start_server">محفوظ وائی فائی ڈراپ شروع کریں</string>
+    <string name="wifi_stop_server">وائی فائی ڈراپ بند کریں</string>
+
+    <!-- Settings, Encrypted Backup, Diagnostics, Updater & Legal -->
+    <string name="settings_title">ترتیبات اور پرو اسٹوڈیو</string>
+    <string name="section_security_privacy">سیکیورٹی، والٹ اور وائی فائی ڈراپ</string>
+    <string name="section_backup_restore">آف لائن بیک اپ اور بحالی</string>
+    <string name="backup_encrypt_dialog_title">بیک اپ برآمد کریں</string>
+    <string name="backup_encrypt_hint">اختیاری پاس ورڈ AES-256-GCM انکرپشن فعال کرتا ہے۔ سادہ JSON کے لیے خالی چھوڑ دیں۔</string>
+    <string name="backup_decrypt_dialog_title">انکرپٹڈ بیک اپ پاس ورڈ</string>
+    <string name="backup_passphrase_label">پاس ورڈ</string>
+    <string name="backup_export_btn">بیک اپ برآمد کریں</string>
+    <string name="backup_restore_btn">بیک اپ بحال کریں</string>
+
+    <string name="section_storage_diagnostics">کیشے اور مقامی تشخیص</string>
+    <string name="thumbnail_cache_summary">تھمب نیل کیشے: %1$s (%2$d فائلیں، زیادہ سے زیادہ 32 MB / 400 فائلیں)</string>
+    <string name="action_clear_cache">تھمب نیل کیشے صاف کریں</string>
+    <string name="action_view_diagnostics">مقامی لاگ دیکھیں</string>
+    <string name="action_export_diagnostics">کریش لاگ برآمد کریں</string>
+    <string name="diagnostics_dialog_title">مقامی تشخیص (صفر ٹیلی میٹری)</string>
+    <string name="diagnostics_empty">اس سیشن میں کوئی خرابی یا کریش ریکارڈ نہیں ہوا۔</string>
+
+    <string name="section_updater">ان ایپ اپ ڈیٹر (GitHub Releases)</string>
+    <string name="updater_channel_label">اپ ڈیٹ چینل</string>
+    <string name="updater_channel_stable">مستحکم (Stable)</string>
+    <string name="updater_channel_beta">بیٹا (Beta)</string>
+    <string name="updater_check_btn">اپ ڈیٹس چیک کریں</string>
+    <string name="updater_changelog_btn">تبدیلیوں کی فہرست اور رول بیک</string>
+    <string name="updater_play_managed">اس ورژن کی اپ ڈیٹس Google Play کے ذریعے محفوظ طریقے سے منظم ہوتی ہیں۔</string>
+
+    <string name="section_about_legal">تعارف، لائسنس اور رازداری</string>
+    <string name="action_view_licenses">اوپن سورس لائسنس اور GPLv3</string>
+    <string name="action_view_privacy">رازداری کی پالیسی</string>
+    <string name="licenses_dialog_title">اوپن سورس لائسنس اور سورس کوڈ</string>
+    <string name="licenses_dialog_body">ApexMedia میں AndroidX Media3 (Apache 2.0)، Jetpack Compose / Room / Hilt (Apache 2.0)، اور Jellyfin Media3 FFmpeg ڈیکوڈر (GPLv3) شامل ہیں۔\n\nمکمل سورس کوڈ دستیاب ہے:\nhttps://github.com/Faisalshah199/ApexMedia</string>
+    <string name="privacy_dialog_title">صفر ٹیلی میٹری رازداری کی پالیسی</string>
+    <string name="privacy_dialog_body">ApexMedia مکمل طور پر آف لائن ہے۔ یہ کوئی ذاتی معلومات، اشتہارات، یا کریش ڈیٹا کہیں نہیں بھیجتا۔\n\n• تمام میڈیا، بک مارکس، والٹ PIN ہیش اور لاگز صرف آپ کے آلے پر محفوظ رہتے ہیں۔\n• نیٹ ورک کنکشن صرف آپ کی واضح اجازت پر استعمال ہوتا ہے۔</string>
+
+    <!-- Accessibility / TalkBack Content Descriptions -->
+    <string name="cd_back">پیچھے جائیں</string>
+    <string name="cd_search">تلاش کریں</string>
+    <string name="cd_library_insights">لائبریری کے اعداد و شمار</string>
+    <string name="cd_series_view">سیریز ویو تبدیل کریں</string>
+    <string name="cd_toggle_grid_list">گرڈ یا لسٹ ویو تبدیل کریں</string>
+    <string name="cd_open_stream">نیٹ ورک اسٹریم کھولیں</string>
+    <string name="cd_sort_videos">ویڈیوز ترتیب دیں</string>
+    <string name="cd_rescan_media">میڈیا دوبارہ اسکین کریں</string>
+    <string name="cd_more_options">مزید اختیارات</string>
+    <string name="cd_favorite">پسندیدہ تبدیل کریں</string>
+    <string name="cd_track_options">ٹریک کے اختیارات</string>
+    <string name="cd_create_playlist">نئی پلے لسٹ بنائیں</string>
+    <string name="cd_delete_playlist">پلے لسٹ حذف کریں</string>
+    <string name="cd_delete_stream">اسٹریم حذف کریں</string>
+    <string name="cd_warning">سیکیورٹی انتباہ</string>
+    <string name="cd_folder_icon">فولڈر</string>
+    <string name="cd_video_icon">ویڈیو فائل</string>
+    <string name="cd_audio_icon">آڈیو فائل</string>
+    <string name="cd_selected_icon">منتخب آئٹم</string>
+    <string name="cd_vault_status">والٹ کی حالت</string>
+    <string name="cd_lan_share">LAN شیئر</string>
+    <string name="cd_wifi_drop">وائی فائی فائل ڈراپ</string>
+    <string name="cd_qr_code">وائی فائی ڈراپ QR کوڈ</string>
+    <string name="cd_history_entry">ہسٹری اندراج</string>
+    <string name="cd_album_art_placeholder">البم آرٹ</string>
+
+    <!-- Quick Settings Tile -->
+    <string name="qs_tile_label">ApexMedia پلے</string>
+
+    <!-- App Shortcuts -->
+    <string name="shortcut_resume_short">جاری رکھیں</string>
+    <string name="shortcut_resume_long">آخری میڈیا جاری رکھیں</string>
+    <string name="shortcut_music_short">موسیقی</string>
+    <string name="shortcut_music_long">میوزک اسٹوڈیو کھولیں</string>
+    <string name="shortcut_vault_short">والٹ</string>
+    <string name="shortcut_vault_long">پرائیویٹ والٹ کھولیں</string>
+    <string name="shortcut_wifi_short">وائی فائی ڈراپ</string>
+    <string name="shortcut_wifi_long">وائی فائی فائل ڈراپ کھولیں</string>
+
+    <!-- Home Screen Widgets -->
+    <string name="widget_name">ApexMedia کمپیکٹ (4×1)</string>
+    <string name="widget_large_name">ApexMedia اسٹوڈیو (4×2)</string>
+    <string name="widget_default_subtitle">لائبریری کھولنے کے لیے ٹیپ کریں</string>
+    <string name="widget_prev_desc">پچھلا</string>
+    <string name="widget_play_pause_desc">چلائیں یا وقفہ</string>
+    <string name="widget_next_desc">اگلا</string>
+    <string name="widget_stop_desc">پلے بیک روکیں</string>
+</resources>

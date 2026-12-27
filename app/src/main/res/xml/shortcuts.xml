@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="resume_last"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_resume_short"
+        android:shortcutLongLabel="@string/shortcut_resume_long">
+        <intent
+            android:action="com.apexmedia.player.shortcut.RESUME"
+            android:targetPackage="com.apexmedia.player"
+            android:targetClass="com.apexmedia.player.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_music"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_music_short"
+        android:shortcutLongLabel="@string/shortcut_music_long">
+        <intent
+            android:action="com.apexmedia.player.shortcut.MUSIC"
+            android:targetPackage="com.apexmedia.player"
+            android:targetClass="com.apexmedia.player.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_vault"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_vault_short"
+        android:shortcutLongLabel="@string/shortcut_vault_long">
+        <intent
+            android:action="com.apexmedia.player.shortcut.VAULT"
+            android:targetPackage="com.apexmedia.player"
+            android:targetClass="com.apexmedia.player.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_wifi_drop"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_wifi_short"
+        android:shortcutLongLabel="@string/shortcut_wifi_long">
+        <intent
+            android:action="com.apexmedia.player.shortcut.WIFI_DROP"
+            android:targetPackage="com.apexmedia.player"
+            android:targetClass="com.apexmedia.player.MainActivity" />
+    </shortcut>
+</shortcuts>

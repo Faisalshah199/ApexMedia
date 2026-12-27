@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Direct / GitHub / F-Droid distribution flavor ONLY: enables one-tap in-app APK updates.
+         Intentionally excluded from the Google Play (`play`) flavor for Play Store policy compliance. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+</manifest>

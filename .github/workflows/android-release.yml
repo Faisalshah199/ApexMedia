@@ -26,8 +26,8 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests, combinatorial matrix, Robolectric Compose UI tests & Lint
-        run: ./gradlew testDebugUnitTest lintDebug lintRelease --console=plain
+      - name: Run unit tests, fuzz/migration/RTL suites & Lint (direct + play flavors)
+        run: ./gradlew testDirectDebugUnitTest lintDirectDebug lintDirectRelease lintPlayRelease --console=plain
 
       - name: Prepare release signing configuration
         if: startsWith(github.ref, 'refs/tags/v')
@@ -57,18 +57,28 @@ jobs:
             echo "APEX_KEY_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
           fi
 
-      - name: Build signed release APKs & checksums
+      - name: Build signed direct & play release APKs, verify Play compliance, and generate checksums
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           APEX_GITHUB_REPO: ${{ github.repository }}
         run: |
-          ./gradlew assembleRelease --console=plain
+          ./gradlew assembleDirectRelease assemblePlayRelease --console=plain
           TAG="${GITHUB_REF_NAME}"
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/ApexMedia-${TAG}-arm64-release.apk"
-          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "dist/ApexMedia-${TAG}-armv7-release.apk"
-          cp app/build/outputs/apk/release/app-x86_64-release.apk "dist/ApexMedia-${TAG}-x86_64-release.apk"
-          cp app/build/outputs/apk/release/app-universal-release.apk "dist/ApexMedia-${TAG}-universal-release.apk"
+          cp app/build/outputs/apk/direct/release/app-direct-arm64-v8a-release.apk "dist/ApexMedia-${TAG}-arm64-release.apk"
+          cp app/build/outputs/apk/direct/release/app-direct-armeabi-v7a-release.apk "dist/ApexMedia-${TAG}-armv7-release.apk"
+          cp app/build/outputs/apk/direct/release/app-direct-x86_64-release.apk "dist/ApexMedia-${TAG}-x86_64-release.apk"
+          cp app/build/outputs/apk/direct/release/app-direct-universal-release.apk "dist/ApexMedia-${TAG}-universal-release.apk"
+          cp app/build/outputs/apk/play/release/app-play-arm64-v8a-release.apk "dist/ApexMedia-${TAG}-play-arm64-release.apk"
+
+          # Verify Google Play flavor strictly excludes REQUEST_INSTALL_PACKAGES
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
+          if "$AAPT2" dump permissions "dist/ApexMedia-${TAG}-play-arm64-release.apk" | grep -q "REQUEST_INSTALL_PACKAGES"; then
+            echo "ERROR: play flavor must NOT declare REQUEST_INSTALL_PACKAGES!"
+            exit 1
+          fi
+          echo "Verified: play flavor has zero REQUEST_INSTALL_PACKAGES permissions."
+
           (cd dist && sha256sum ApexMedia-${TAG}-*.apk > "ApexMedia-${TAG}-SHA256SUMS.txt")
 
       - name: Publish GitHub Release
@@ -82,4 +92,5 @@ jobs:
             dist/ApexMedia-${{ github.ref_name }}-armv7-release.apk
             dist/ApexMedia-${{ github.ref_name }}-x86_64-release.apk
             dist/ApexMedia-${{ github.ref_name }}-universal-release.apk
+            dist/ApexMedia-${{ github.ref_name }}-play-arm64-release.apk
             dist/ApexMedia-${{ github.ref_name }}-SHA256SUMS.txt

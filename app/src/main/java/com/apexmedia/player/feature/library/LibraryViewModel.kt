@@ -1,17 +1,22 @@
 package com.apexmedia.player.feature.library
 
+import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.apexmedia.player.core.common.FormatUtils
 import com.apexmedia.player.core.database.PlaybackHistoryEntity
 import com.apexmedia.player.core.database.SafRootEntity
 import com.apexmedia.player.core.database.VaultEntryEntity
 import com.apexmedia.player.core.datastore.SettingsRepository
+import com.apexmedia.player.core.diagnostics.AppDiagnosticsLog
+import com.apexmedia.player.core.model.AppLanguage
 import com.apexmedia.player.core.model.AppSettings
 import com.apexmedia.player.core.model.AudioOutputRoute
+import com.apexmedia.player.core.model.BackBehaviorMode
 import com.apexmedia.player.core.model.DecoderMode
 import com.apexmedia.player.core.model.DeviceDspProfile
 import com.apexmedia.player.core.model.FolderNode
@@ -26,7 +31,9 @@ import com.apexmedia.player.core.model.SeriesGroup
 import com.apexmedia.player.core.model.SmartPlaylistKind
 import com.apexmedia.player.core.model.SortOrder
 import com.apexmedia.player.core.model.ThemePreset
+import com.apexmedia.player.core.model.UpdateChannel
 import com.apexmedia.player.core.security.VaultAuthHelper
+import com.apexmedia.player.core.security.VaultLockoutStatus
 import com.apexmedia.player.core.storage.BackupRestoreManager
 import com.apexmedia.player.core.storage.FileOperationResult
 import com.apexmedia.player.core.storage.MetadataEditRequest
@@ -85,6 +92,7 @@ sealed class LibraryEffect {
     data class RequestSystemConfirmation(val intentSender: IntentSender, val pendingDeleteIds: List<String>) : LibraryEffect()
     data class LaunchShareIntent(val intent: Intent) : LibraryEffect()
     data class LaunchApkInstallIntent(val intent: Intent) : LibraryEffect()
+    data class RequestBackupPassphrase(val uri: Uri) : LibraryEffect()
     data object OpenVideoPlayer : LibraryEffect()
     data object OpenAudioPlayer : LibraryEffect()
 }
@@ -118,6 +126,7 @@ data class LibraryUiState(
     val isVideoGridMode: Boolean = true,
     val libraryInsights: LibraryInsights = LibraryInsights(),
     val isVaultUnlocked: Boolean = false,
+    val vaultLockoutStatus: VaultLockoutStatus = VaultLockoutStatus(),
     val vaultEntries: List<VaultEntryEntity> = emptyList(),
     val deviceDspProfiles: List<DeviceDspProfile> = emptyList(),
     val networkShares: List<NetworkShare> = emptyList(),
@@ -126,6 +135,8 @@ data class LibraryUiState(
     val isBrowsingLan: Boolean = false,
     val wifiDropState: WifiDropState = WifiDropState(),
     val selfUpdateState: SelfUpdateState = SelfUpdateState.Idle,
+    val thumbnailCacheBytes: Long = 0L,
+    val thumbnailCacheFiles: Int = 0,
     val settings: AppSettings = AppSettings()
 ) {
     val isSelectionMode: Boolean
@@ -168,6 +179,13 @@ class LibraryViewModel @Inject constructor(
     private val _activeNetworkShare = MutableStateFlow<NetworkShare?>(null)
     private val _remoteBrowseEntries = MutableStateFlow<List<RemoteBrowseEntry>>(emptyList())
     private val _isBrowsingLan = MutableStateFlow(false)
+    private val _vaultLockoutStatus = MutableStateFlow(VaultLockoutStatus())
+    private val _thumbCacheStats = MutableStateFlow(
+        playbackController.metadataExtractor.getThumbnailCacheSizeBytes() to
+            playbackController.metadataExtractor.getThumbnailCacheFileCount()
+    )
+    @Volatile
+    private var vaultUnlockedAtMs: Long = 0L
 
     private val _effects = MutableSharedFlow<LibraryEffect>()
     val effects: SharedFlow<LibraryEffect> = _effects.asSharedFlow()
@@ -228,6 +246,7 @@ class LibraryViewModel @Inject constructor(
     private data class ProExtensionsState(
         val insights: LibraryInsights,
         val isVaultUnlocked: Boolean,
+        val vaultLockoutStatus: VaultLockoutStatus,
         val vaultEntries: List<VaultEntryEntity>,
         val deviceDspProfiles: List<DeviceDspProfile>,
         val networkShares: List<NetworkShare>,
@@ -235,7 +254,8 @@ class LibraryViewModel @Inject constructor(
         val remoteBrowseEntries: List<RemoteBrowseEntry>,
         val isBrowsingLan: Boolean,
         val wifiDropState: WifiDropState,
-        val selfUpdateState: SelfUpdateState
+        val selfUpdateState: SelfUpdateState,
+        val thumbCacheStats: Pair<Long, Int>
     )
 
     private val coreMetaFlow = combine(
@@ -283,12 +303,14 @@ class LibraryViewModel @Inject constructor(
         },
         combine(_activeNetworkShare, _remoteBrowseEntries, _isBrowsingLan, wifiDropServer.state, selfUpdater.state) { activeShare, remote, browsing, wifi, upd ->
             listOf(activeShare, remote, browsing, wifi, upd)
-        }
-    ) { p1, p2 ->
+        },
+        combine(_vaultLockoutStatus, _thumbCacheStats) { lock, cache -> lock to cache }
+    ) { p1, p2, p3 ->
         @Suppress("UNCHECKED_CAST")
         ProExtensionsState(
             insights = p1[0] as LibraryInsights,
             isVaultUnlocked = p1[1] as Boolean,
+            vaultLockoutStatus = p3.first,
             vaultEntries = p1[2] as List<VaultEntryEntity>,
             deviceDspProfiles = p1[3] as List<DeviceDspProfile>,
             networkShares = p1[4] as List<NetworkShare>,
@@ -296,7 +318,8 @@ class LibraryViewModel @Inject constructor(
             remoteBrowseEntries = p2[1] as List<RemoteBrowseEntry>,
             isBrowsingLan = p2[2] as Boolean,
             wifiDropState = p2[3] as WifiDropState,
-            selfUpdateState = p2[4] as SelfUpdateState
+            selfUpdateState = p2[4] as SelfUpdateState,
+            thumbCacheStats = p3.second
         )
     }
 
@@ -346,6 +369,7 @@ class LibraryViewModel @Inject constructor(
             isVideoGridMode = meta.isVideoGridMode,
             libraryInsights = pro.insights,
             isVaultUnlocked = pro.isVaultUnlocked,
+            vaultLockoutStatus = pro.vaultLockoutStatus,
             vaultEntries = pro.vaultEntries,
             deviceDspProfiles = pro.deviceDspProfiles,
             networkShares = pro.networkShares,
@@ -354,6 +378,8 @@ class LibraryViewModel @Inject constructor(
             isBrowsingLan = pro.isBrowsingLan,
             wifiDropState = pro.wifiDropState,
             selfUpdateState = pro.selfUpdateState,
+            thumbnailCacheBytes = pro.thumbCacheStats.first,
+            thumbnailCacheFiles = pro.thumbCacheStats.second,
             settings = meta.settings
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), LibraryUiState())
@@ -392,13 +418,30 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch { repository.deleteSavedStream(id) }
     }
 
-    // Private Media Vault
+    // Private Media Vault (Hardened PBKDF2-HMAC-SHA256 + Lockout + Auto-Lock Timer)
     fun setVaultUnlocked(unlocked: Boolean) {
         repository.setVaultUnlocked(unlocked)
+        if (unlocked) {
+            vaultUnlockedAtMs = System.currentTimeMillis()
+            _vaultLockoutStatus.value = VaultLockoutStatus()
+        } else {
+            vaultUnlockedAtMs = 0L
+        }
         viewModelScope.launch {
             _effects.emit(
                 LibraryEffect.ShowMessage(if (unlocked) "Private Vault unlocked for this session" else "Private Vault locked")
             )
+        }
+    }
+
+    fun checkVaultAutoLock(forceLockIfImmediate: Boolean = false) {
+        if (!repository.isVaultUnlocked.value) return
+        val autoLockMin = settingsFlow.value.vaultAutoLockMinutes
+        val shouldLock = (forceLockIfImmediate && autoLockMin == 0) ||
+            VaultAuthHelper.isAutoLockExpired(vaultUnlockedAtMs, autoLockMin)
+        if (shouldLock) {
+            repository.setVaultUnlocked(false)
+            vaultUnlockedAtMs = 0L
         }
     }
 
@@ -420,14 +463,31 @@ class LibraryViewModel @Inject constructor(
         if (pin.trim().length < 4) return
         viewModelScope.launch {
             settingsRepository.updateVaultPinHash(VaultAuthHelper.hashPin(pin))
-            _effects.emit(LibraryEffect.ShowMessage("Vault PIN saved"))
+            _vaultLockoutStatus.value = VaultLockoutStatus()
+            _effects.emit(LibraryEffect.ShowMessage("Vault PIN protected with salted PBKDF2-HMAC-SHA256"))
         }
     }
 
     fun verifyVaultPin(candidatePin: String): Boolean {
-        val ok = VaultAuthHelper.verifyPin(candidatePin, settingsFlow.value.vaultPinHash)
+        val now = System.currentTimeMillis()
+        val lockout = _vaultLockoutStatus.value
+        if (lockout.isLockedOut(now)) {
+            return false
+        }
+        val storedHash = settingsFlow.value.vaultPinHash
+        val ok = VaultAuthHelper.verifyPin(candidatePin, storedHash)
         if (ok) {
+            _vaultLockoutStatus.value = VaultLockoutStatus()
+            vaultUnlockedAtMs = now
             repository.setVaultUnlocked(true)
+            // Transparently upgrade legacy v2.0.0 hash to per-user random salt PBKDF2
+            if (VaultAuthHelper.needsHashUpgrade(storedHash)) {
+                viewModelScope.launch {
+                    settingsRepository.updateVaultPinHash(VaultAuthHelper.hashPin(candidatePin))
+                }
+            }
+        } else {
+            _vaultLockoutStatus.value = VaultAuthHelper.nextLockoutStatus(lockout, now)
         }
         return ok
     }
@@ -482,7 +542,7 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    // LAN / WebDAV Network Shares & Temporary Wi-Fi File Drop Server
+    // LAN / WebDAV Network Shares & Hardened Wi-Fi File Drop Server
     fun addNetworkShare(name: String, protocol: String, baseUrl: String, username: String) {
         if (baseUrl.isBlank()) return
         viewModelScope.launch {
@@ -517,6 +577,7 @@ class LibraryViewModel @Inject constructor(
                 _remoteBrowseEntries.value = entries
             }.onFailure { err ->
                 _remoteBrowseEntries.value = emptyList()
+                AppDiagnosticsLog.record("LanBrowser", "Failed browsing LAN share: ${err.localizedMessage}", err)
                 _effects.emit(LibraryEffect.ShowMessage(err.localizedMessage ?: "Unable to browse LAN share"))
             }
         }
@@ -546,39 +607,97 @@ class LibraryViewModel @Inject constructor(
                 viewModelScope.launch { _effects.emit(LibraryEffect.ShowMessage("Disable Offline-only mode to use Wi-Fi Drop")) }
                 return
             }
-            wifiDropServer.start()
+            wifiDropServer.start(autoStopMinutes = settingsFlow.value.wifiDropAutoStopMinutes)
         }
     }
 
-    // Full Offline JSON Backup & Restore (SAF)
-    fun exportBackupToUri(uri: Uri) {
+    fun approveWifiUpload(uploadId: String) {
         viewModelScope.launch {
-            val report = backupRestoreManager.exportToUri(uri)
+            val saved = wifiDropServer.approveUpload(uploadId)
+            _effects.emit(
+                LibraryEffect.ShowMessage(
+                    if (saved) "File approved and saved to Downloads/ApexMedia"
+                    else "Unable to save staged file"
+                )
+            )
+            if (saved) syncLibrary()
+        }
+    }
+
+    fun rejectWifiUpload(uploadId: String) {
+        wifiDropServer.rejectUpload(uploadId)
+        viewModelScope.launch {
+            _effects.emit(LibraryEffect.ShowMessage("Incoming upload rejected and deleted"))
+        }
+    }
+
+    fun cancelActiveTransfers() {
+        wifiDropServer.stop()
+        selfUpdater.cancelActiveDownload()
+    }
+
+    fun isUpdateDownloadActive(): Boolean = selfUpdater.isDownloadActive()
+
+    // Full Offline JSON / AES-256-GCM Encrypted Backup & Restore (SAF)
+    fun exportBackupToUri(uri: Uri, passphrase: String? = null) {
+        viewModelScope.launch {
+            val report = backupRestoreManager.exportToUri(uri, passphrase = passphrase)
             _effects.emit(LibraryEffect.ShowMessage(report.summary))
         }
     }
 
-    fun restoreBackupFromUri(uri: Uri) {
+    fun restoreBackupFromUri(uri: Uri, passphrase: String? = null) {
         viewModelScope.launch {
-            val report = backupRestoreManager.restoreFromUri(uri)
-            _effects.emit(LibraryEffect.ShowMessage(report.summary))
+            val report = backupRestoreManager.restoreFromUri(uri, passphrase = passphrase)
+            if (report.requiresPassphrase && passphrase.isNullOrEmpty()) {
+                _effects.emit(LibraryEffect.RequestBackupPassphrase(uri))
+            } else {
+                _effects.emit(LibraryEffect.ShowMessage(report.summary))
+            }
         }
     }
 
-    // One-Tap GitHub Releases In-App Self-Updater (Standing Dev Rule #1)
+    // Thumbnail Disk Cache & Local Zero-Telemetry Diagnostics Export
+    fun refreshThumbnailCacheStats() {
+        _thumbCacheStats.value = playbackController.metadataExtractor.getThumbnailCacheSizeBytes() to
+            playbackController.metadataExtractor.getThumbnailCacheFileCount()
+    }
+
+    fun clearThumbnailCache() {
+        val reclaimed = playbackController.metadataExtractor.clearThumbnailCache()
+        refreshThumbnailCacheStats()
+        viewModelScope.launch {
+            _effects.emit(LibraryEffect.ShowMessage("Cleared thumbnail cache (${FormatUtils.formatFileSize(reclaimed)} freed)"))
+        }
+    }
+
+    fun exportDiagnosticsToUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val ok = AppDiagnosticsLog.exportToUri(context, uri)
+            _effects.emit(
+                LibraryEffect.ShowMessage(
+                    if (ok) "Exported local diagnostics report (zero telemetry)"
+                    else "Unable to export diagnostics report"
+                )
+            )
+        }
+    }
+
+    // One-Tap Hardened GitHub Releases In-App Self-Updater (Standing Dev Rule #1)
     fun checkForAppUpdate() {
         viewModelScope.launch {
             val s = settingsFlow.value
             selfUpdater.checkForUpdate(
                 repoSlug = s.githubUpdateRepo,
-                offlineOnlyMode = s.offlineOnlyMode
+                offlineOnlyMode = s.offlineOnlyMode,
+                channel = s.updateChannel
             )
         }
     }
 
-    fun downloadAndInstallUpdate(release: AvailableRelease) {
+    fun downloadAndInstallUpdate(release: AvailableRelease, allowRollback: Boolean = false) {
         viewModelScope.launch {
-            val apk = selfUpdater.downloadAndVerifyUpdate(release)
+            val apk = selfUpdater.downloadAndVerifyUpdate(release, allowRollback = allowRollback)
             if (apk != null) {
                 val intent = selfUpdater.buildInstallIntent(apk)
                 _effects.emit(LibraryEffect.LaunchApkInstallIntent(intent))
@@ -811,9 +930,17 @@ class LibraryViewModel @Inject constructor(
     fun setLowBatteryGuard(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateLowBatteryGuard(enabled) }
     fun setAudiobookAutoMode(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateAudiobookAutoMode(enabled) }
     fun setGithubUpdateRepo(repo: String) = viewModelScope.launch { settingsRepository.updateGithubUpdateRepo(repo) }
+    fun setBackgroundPlayEnabled(enabled: Boolean) = viewModelScope.launch { settingsRepository.updateBackgroundPlayEnabled(enabled) }
+    fun setBackBehaviorMode(mode: BackBehaviorMode) = viewModelScope.launch { settingsRepository.updateBackBehaviorMode(mode) }
+    fun setUpdateChannel(channel: UpdateChannel) = viewModelScope.launch { settingsRepository.updateUpdateChannel(channel) }
+    fun setVaultAutoLockMinutes(minutes: Int) = viewModelScope.launch { settingsRepository.updateVaultAutoLockMinutes(minutes) }
+    fun setWifiDropAutoStopMinutes(minutes: Int) = viewModelScope.launch { settingsRepository.updateWifiDropAutoStopMinutes(minutes) }
+    fun setAppLanguage(language: AppLanguage) = viewModelScope.launch { settingsRepository.updateAppLanguage(language) }
+    fun setHasCompletedOnboarding(completed: Boolean) = viewModelScope.launch { settingsRepository.updateHasCompletedOnboarding(completed) }
 
     override fun onCleared() {
         wifiDropServer.stop()
+        selfUpdater.cancelActiveDownload()
         super.onCleared()
     }
 

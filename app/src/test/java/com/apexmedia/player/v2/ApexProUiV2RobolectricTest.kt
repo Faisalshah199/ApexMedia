@@ -188,13 +188,13 @@ class ApexProUiV2RobolectricTest {
                     onRemoveSafRoot = {},
                     onRescanLibrary = {},
                     onThemePresetChanged = { settings = settings.copy(themePreset = it) },
-                    onDownloadAndInstallUpdate = { updateDownloadClicked = true }
+                    onDownloadAndInstallUpdate = { _, _ -> updateDownloadClicked = true }
                 )
             }
         }
 
-        composeRule.onNodeWithTag("theme_studio_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("theme_preset_OLED_BLACK").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithTag("theme_studio_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("theme_preset_OLED_BLACK").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         assertEquals(ThemePreset.OLED_BLACK, settings.themePreset)
 
         composeRule.onNodeWithTag("battery_core_card").performScrollTo().assertIsDisplayed()

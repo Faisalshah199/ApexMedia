@@ -2,6 +2,7 @@ package com.apexmedia.player.feature.audio
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -135,6 +136,17 @@ fun AudioPlayerScreen(
     var showMetadataEditor by remember { mutableStateOf(false) }
     var visualizerStyle by remember { mutableStateOf(VisualizerStyle.BARS) }
     val item = snapshot.currentItem
+
+    // Hierarchical Back: close active modal sheet/lyrics first, then delegate to BackAndQuitPolicy
+    BackHandler {
+        when {
+            showMetadataEditor -> showMetadataEditor = false
+            showDspSheet -> showDspSheet = false
+            showSleepSheet -> showSleepSheet = false
+            showLyrics -> showLyrics = false
+            else -> onBack()
+        }
+    }
 
     // Pure-Kotlin adaptive dominant color extraction from album artwork
     val ambientAccent = remember(artworkBitmap) {
@@ -293,7 +305,7 @@ fun AudioPlayerScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.MusicNote,
-                                        contentDescription = null,
+                                        contentDescription = item?.title ?: "Audio artwork",
                                         modifier = Modifier.size(92.dp),
                                         tint = ambientAccent
                                     )

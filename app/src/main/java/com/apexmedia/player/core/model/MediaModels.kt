@@ -419,8 +419,31 @@ data class GestureHudConfig(
     val doubleTapSeconds: Int = 10,
     val longPressSpeed: Float = 2.0f,
     val minimalHudMode: Boolean = false,
-    val kidsLockMode: Boolean = false
+    val kidsLockMode: Boolean = false,
+    val hapticFeedbackEnabled: Boolean = true,
+    val largeControlsMode: Boolean = false
 )
+
+@Serializable
+enum class BackBehaviorMode(val label: String) {
+    SMART_DEFAULT("Stop when BG play off (Default)"),
+    ALWAYS_STOP("Always stop on Back"),
+    MINIMIZE_TO_BG("Minimize to background")
+}
+
+@Serializable
+enum class AppLanguage(val label: String, val tag: String?) {
+    SYSTEM("System Default", null),
+    ENGLISH("English", "en"),
+    URDU("اردو (Urdu)", "ur"),
+    ARABIC("العربية (Arabic)", "ar")
+}
+
+@Serializable
+enum class UpdateChannel(val label: String) {
+    STABLE("Stable"),
+    BETA("Beta / Pre-release")
+}
 
 data class MediaChapter(
     val index: Int,
@@ -487,6 +510,8 @@ data class AppSettings(
     val defaultDecoderMode: DecoderMode = DecoderMode.AUTO,
     val doubleTapSeekSeconds: Int = 10,
     val resumeOnConnect: Boolean = false, // Strict default: OFF unless explicitly enabled
+    val backgroundPlayEnabled: Boolean = false, // Strict default: OFF unless explicitly enabled
+    val backBehaviorMode: BackBehaviorMode = BackBehaviorMode.SMART_DEFAULT,
     val showHiddenFiles: Boolean = false,
     val autoResumeVideos: Boolean = true,
     val gaplessPlayback: Boolean = true,
@@ -502,5 +527,10 @@ data class AppSettings(
     val lowBatteryGuard: Boolean = true,
     val audiobookAutoMode: Boolean = true,
     val githubUpdateRepo: String = "",
-    val vaultPinHash: String? = null
+    val updateChannel: UpdateChannel = UpdateChannel.STABLE,
+    val vaultPinHash: String? = null,
+    val vaultAutoLockMinutes: Int = 5,
+    val wifiDropAutoStopMinutes: Int = 10,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    val hasCompletedOnboarding: Boolean = false
 )

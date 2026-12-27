@@ -99,12 +99,14 @@ class ApexMediaWidgetProvider : AppWidgetProvider() {
                 val manager = AppWidgetManager.getInstance(context) ?: return
                 val component = ComponentName(context, ApexMediaWidgetProvider::class.java)
                 val ids = manager.getAppWidgetIds(component)
-                if (ids.isEmpty()) return
-                val views = buildRemoteViews(context, title, subtitle, isPlaying)
-                for (id in ids) {
-                    manager.updateAppWidget(id, views)
+                if (ids.isNotEmpty()) {
+                    val views = buildRemoteViews(context, title, subtitle, isPlaying)
+                    for (id in ids) {
+                        manager.updateAppWidget(id, views)
+                    }
                 }
             }
+            ApexMediaLargeWidgetProvider.pushState(context, title, subtitle, isPlaying)
         }
 
         private fun buildRemoteViews(

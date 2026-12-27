@@ -2,11 +2,17 @@ package com.apexmedia.player.engine.updater
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.FileProvider
 import com.apexmedia.player.BuildConfig
 import com.apexmedia.player.core.common.DispatcherProvider
+import com.apexmedia.player.core.diagnostics.AppDiagnosticsLog
+import com.apexmedia.player.core.model.UpdateChannel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +23,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import javax.inject.Inject
@@ -34,6 +41,8 @@ data class GitHubReleaseResponse(
     @SerialName("tag_name") val tagName: String,
     val name: String = "",
     val body: String = "",
+    val prerelease: Boolean = false,
+    val draft: Boolean = false,
     val assets: List<GitHubReleaseAsset> = emptyList()
 )
 
@@ -41,25 +50,39 @@ data class AvailableRelease(
     val versionName: String,
     val title: String,
     val releaseNotes: String,
+    val isPrerelease: Boolean = false,
     val apkAsset: GitHubReleaseAsset,
     val checksumsAsset: GitHubReleaseAsset?
+)
+
+data class ApkVerificationResult(
+    val valid: Boolean,
+    val errorReason: String? = null
 )
 
 sealed interface SelfUpdateState {
     data object Idle : SelfUpdateState
     data object Checking : SelfUpdateState
-    data class UpToDate(val currentVersion: String) : SelfUpdateState
-    data class UpdateAvailable(val release: AvailableRelease) : SelfUpdateState
+    data class UpToDate(
+        val currentVersion: String,
+        val recentReleases: List<AvailableRelease> = emptyList()
+    ) : SelfUpdateState
+    data class UpdateAvailable(
+        val release: AvailableRelease,
+        val recentReleases: List<AvailableRelease> = emptyList()
+    ) : SelfUpdateState
     data class Downloading(val release: AvailableRelease, val progressPercent: Int) : SelfUpdateState
     data class ReadyToInstall(val release: AvailableRelease, val apkFile: File, val sha256Verified: Boolean) : SelfUpdateState
     data class Error(val message: String) : SelfUpdateState
 }
 
 /**
- * Standing Dev Rule #1: Built-in One-Tap In-App Self-Update System connected to GitHub Releases.
- * - Strict user-initiated check (0 background polling, respects `offlineOnlyMode`).
- * - Compares SemVer tags (`v2.1.0` > `2.0.0`), selects matching ABI split (`arm64-v8a` / `armeabi-v7a` / `x86_64` / `universal`).
- * - Streams APK with progress, verifies SHA-256 against `SHA256SUMS.txt` when attached, and opens direct `FileProvider` install intent.
+ * Hardened One-Tap GitHub Releases In-App Self-Updater (enabled only in `direct` flavor):
+ * - Locks official repository source in release builds & enforces strict HTTPS GitHub hosts only.
+ * - Supports Stable & Beta channels, in-app release changelog viewing, and verified Rollback list.
+ * - Requires mandatory SHA-256 verification against attached `SHA256SUMS.txt`.
+ * - Verifies downloaded APK packageName, versionCode (anti-downgrade unless rollback), and
+ *   matching signing certificate SHA-256 before launching `FileProvider` install intent.
  */
 @Singleton
 class GitHubSelfUpdater @Inject constructor(
@@ -70,23 +93,46 @@ class GitHubSelfUpdater @Inject constructor(
     private val _state = MutableStateFlow<SelfUpdateState>(SelfUpdateState.Idle)
     val state: StateFlow<SelfUpdateState> = _state.asStateFlow()
 
+    @Volatile
+    private var activeDownloadJob: Job? = null
+
+    fun isDownloadActive(): Boolean = _state.value is SelfUpdateState.Downloading
+
+    fun cancelActiveDownload() {
+        activeDownloadJob?.cancel(CancellationException("Cancelled by user"))
+        activeDownloadJob = null
+        if (_state.value is SelfUpdateState.Downloading) {
+            _state.value = SelfUpdateState.Idle
+        }
+    }
+
     suspend fun checkForUpdate(
         repoSlug: String = BuildConfig.GITHUB_UPDATE_REPO,
         currentVersion: String = BuildConfig.VERSION_NAME,
-        offlineOnlyMode: Boolean = false
+        offlineOnlyMode: Boolean = false,
+        channel: UpdateChannel = UpdateChannel.STABLE
     ) = withContext(dispatchers.io) {
+        if (!BuildConfig.ENABLE_SELF_UPDATER) {
+            _state.value = SelfUpdateState.Error("In-app self-updates are managed by Google Play in this build.")
+            return@withContext
+        }
         if (offlineOnlyMode) {
             _state.value = SelfUpdateState.Error("Offline-only mode is enabled. Turn it off in Settings to check for updates.")
             return@withContext
         }
-        val cleanSlug = repoSlug.trim().removePrefix("https://github.com/").trim('/')
-        if (!cleanSlug.contains('/')) {
+        // Release builds strictly lock the official update source
+        val effectiveSlug = if (BuildConfig.DEBUG && repoSlug.isNotBlank()) {
+            repoSlug.trim().removePrefix("https://github.com/").trim('/')
+        } else {
+            BuildConfig.GITHUB_UPDATE_REPO.trim().removePrefix("https://github.com/").trim('/')
+        }
+        if (!effectiveSlug.contains('/')) {
             _state.value = SelfUpdateState.Error("Invalid GitHub repository format. Expected owner/repo.")
             return@withContext
         }
         _state.value = SelfUpdateState.Checking
-        runCatching {
-            val apiUrl = "https://api.github.com/repos/$cleanSlug/releases/latest"
+        try {
+            val apiUrl = "https://api.github.com/repos/$effectiveSlug/releases?per_page=10"
             val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/vnd.github+json")
@@ -104,39 +150,64 @@ class GitHubSelfUpdater @Inject constructor(
                     throw IllegalStateException("GitHub API returned HTTP $code")
                 }
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val parsed = releaseJson.decodeFromString<GitHubReleaseResponse>(body)
-                val remoteVersion = normalizeVersion(parsed.tagName)
-                if (compareSemVer(remoteVersion, normalizeVersion(currentVersion)) <= 0) {
-                    _state.value = SelfUpdateState.UpToDate(currentVersion)
-                    return@withContext
-                }
-                val bestApk = selectBestAsset(parsed.assets, Build.SUPPORTED_ABIS.toList())
-                    ?: throw IllegalStateException("No compatible APK asset found in release ${parsed.tagName}.")
-                val sumsAsset = parsed.assets.firstOrNull {
-                    it.name.contains("SHA256", ignoreCase = true) && it.name.endsWith(".txt", ignoreCase = true)
-                }
-                _state.value = SelfUpdateState.UpdateAvailable(
+                val rawReleases = releaseJson.decodeFromString<List<GitHubReleaseResponse>>(body)
+                    .filter { !it.draft }
+                    .filter { channel == UpdateChannel.BETA || !it.prerelease }
+
+                val mapped = rawReleases.mapNotNull { rel ->
+                    val bestApk = selectBestAsset(rel.assets, Build.SUPPORTED_ABIS.toList()) ?: return@mapNotNull null
+                    val sumsAsset = rel.assets.firstOrNull {
+                        it.name.contains("SHA256", ignoreCase = true) && it.name.endsWith(".txt", ignoreCase = true)
+                    }
                     AvailableRelease(
-                        versionName = remoteVersion,
-                        title = parsed.name.ifBlank { "ApexMedia v$remoteVersion" },
-                        releaseNotes = parsed.body.ifBlank { "Performance, playback, and feature updates." },
+                        versionName = normalizeVersion(rel.tagName),
+                        title = rel.name.ifBlank { "ApexMedia v${normalizeVersion(rel.tagName)}" },
+                        releaseNotes = rel.body.ifBlank { "Performance, playback, and security updates." },
+                        isPrerelease = rel.prerelease,
                         apkAsset = bestApk,
                         checksumsAsset = sumsAsset
                     )
-                )
+                }
+
+                val latest = mapped.firstOrNull()
+                if (latest == null || compareSemVer(latest.versionName, normalizeVersion(currentVersion)) <= 0) {
+                    _state.value = SelfUpdateState.UpToDate(currentVersion, recentReleases = mapped)
+                    return@withContext
+                }
+                _state.value = SelfUpdateState.UpdateAvailable(latest, recentReleases = mapped)
             } finally {
                 conn.disconnect()
             }
-        }.onFailure { err ->
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("SelfUpdater", "Update check failed", err, "WARN")
             _state.value = SelfUpdateState.Error(err.localizedMessage ?: "Update check failed")
         }
     }
 
-    suspend fun downloadAndVerifyUpdate(release: AvailableRelease): File? = withContext(dispatchers.io) {
+    suspend fun downloadAndVerifyUpdate(
+        release: AvailableRelease,
+        allowRollback: Boolean = false
+    ): File? = withContext(dispatchers.io) {
+        if (!BuildConfig.ENABLE_SELF_UPDATER) {
+            _state.value = SelfUpdateState.Error("In-app APK downloads are disabled in this flavor.")
+            return@withContext null
+        }
+        if (!isTrustedReleaseUrl(release.apkAsset.downloadUrl)) {
+            _state.value = SelfUpdateState.Error("Blocked untrusted download host. Only official HTTPS GitHub Releases are allowed.")
+            return@withContext null
+        }
+        val sumsAsset = release.checksumsAsset
+        if (sumsAsset == null || !isTrustedReleaseUrl(sumsAsset.downloadUrl)) {
+            _state.value = SelfUpdateState.Error("Update rejected: signed SHA256SUMS.txt checksum manifest is required.")
+            return@withContext null
+        }
+
         _state.value = SelfUpdateState.Downloading(release, 0)
-        runCatching {
+        try {
+            val expectedSha = fetchExpectedSha256(sumsAsset.downloadUrl, release.apkAsset.name)
+                ?: throw SecurityException("Checksum entry missing for ${release.apkAsset.name} in SHA256SUMS.txt.")
+
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            // Remove older cached APKs
             updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
 
             val targetFile = File(updatesDir, release.apkAsset.name.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
@@ -150,6 +221,10 @@ class GitHubSelfUpdater @Inject constructor(
             try {
                 if (conn.responseCode !in 200..299) {
                     throw IllegalStateException("APK download failed (HTTP ${conn.responseCode})")
+                }
+                val finalUrl = conn.url?.toString().orEmpty()
+                if (finalUrl.isNotBlank() && !isTrustedReleaseUrl(finalUrl)) {
+                    throw SecurityException("Blocked redirect to untrusted host.")
                 }
                 val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkAsset.size
                 var downloaded = 0L
@@ -178,25 +253,89 @@ class GitHubSelfUpdater @Inject constructor(
                 conn.disconnect()
             }
 
+            // 1. Mandatory SHA-256 integrity check
             val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
-            var shaVerified = false
-            val sumsAsset = release.checksumsAsset
-            if (sumsAsset != null) {
-                val expected = fetchExpectedSha256(sumsAsset.downloadUrl, release.apkAsset.name)
-                if (expected != null) {
-                    if (!expected.equals(actualSha256, ignoreCase = true)) {
-                        runCatching { targetFile.delete() }
-                        throw SecurityException("SHA-256 verification failed! Expected $expected, got $actualSha256")
-                    }
-                    shaVerified = true
-                }
+            if (!expectedSha.equals(actualSha256, ignoreCase = true)) {
+                runCatching { targetFile.delete() }
+                throw SecurityException("SHA-256 verification failed! Package corrupted or tampered.")
             }
 
-            _state.value = SelfUpdateState.ReadyToInstall(release, targetFile, shaVerified)
+            // 2. Verify APK packageName, versionCode, and matching signing certificate
+            val apkCheck = verifyDownloadedApkIntegrity(targetFile, allowRollback = allowRollback)
+            if (!apkCheck.valid) {
+                runCatching { targetFile.delete() }
+                throw SecurityException(apkCheck.errorReason ?: "APK signature/package verification failed.")
+            }
+
+            _state.value = SelfUpdateState.ReadyToInstall(release, targetFile, sha256Verified = true)
             targetFile
-        }.onFailure { err ->
-            _state.value = SelfUpdateState.Error(err.localizedMessage ?: "Download failed")
+        } catch (ce: CancellationException) {
+            _state.value = SelfUpdateState.Idle
+            throw ce
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("SelfUpdater", "Download/verify failed", err, "ERROR")
+            _state.value = SelfUpdateState.Error(err.localizedMessage ?: "Download verification failed")
+            null
+        }
+    }
+
+    fun verifyDownloadedApkIntegrity(apkFile: File, allowRollback: Boolean = false): ApkVerificationResult {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val archiveInfo: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        } ?: return ApkVerificationResult(false, "Unable to parse downloaded APK archive.")
+
+        val installedInfo: PackageInfo? = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, flags)
+            }
         }.getOrNull()
+
+        val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archiveInfo.versionCode.toLong()
+        }
+        val installedVersionCode = BuildConfig.VERSION_CODE.toLong()
+
+        val archiveCerts = extractCertSha256Set(archiveInfo)
+        val installedCerts = installedInfo?.let { extractCertSha256Set(it) }.orEmpty()
+
+        return evaluateApkMetadata(
+            expectedPackageName = context.packageName,
+            archivePackageName = archiveInfo.packageName,
+            installedVersionCode = installedVersionCode,
+            archiveVersionCode = archiveVersionCode,
+            installedCertSha256s = installedCerts,
+            archiveCertSha256s = archiveCerts,
+            allowRollback = allowRollback
+        )
+    }
+
+    private fun extractCertSha256Set(info: PackageInfo): Set<String> {
+        val rawSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners?.toList().orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures?.toList().orEmpty()
+        }
+        val sha = MessageDigest.getInstance("SHA-256")
+        return rawSigs.map { sig ->
+            sha.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     fun buildInstallIntent(apkFile: File): Intent {
@@ -214,23 +353,75 @@ class GitHubSelfUpdater @Inject constructor(
         _state.value = SelfUpdateState.Idle
     }
 
-    private fun fetchExpectedSha256(url: String, assetFileName: String): String? = runCatching {
+    private fun fetchExpectedSha256(url: String, assetFileName: String): String? = try {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
             connectTimeout = 8_000
             readTimeout = 8_000
         }
         try {
-            if (conn.responseCode !in 200..299) return@runCatching null
-            val content = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            parseSha256FromSums(content, assetFileName)
+            if (conn.responseCode !in 200..299) null
+            else {
+                val content = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                parseSha256FromSums(content, assetFileName)
+            }
         } finally {
             conn.disconnect()
         }
-    }.getOrNull()
+    } catch (err: Throwable) {
+        AppDiagnosticsLog.record("SelfUpdater", "Failed fetching SHA256SUMS.txt", err, "WARN")
+        null
+    }
 
     companion object {
         private val releaseJson = Json { ignoreUnknownKeys = true }
+
+        private val ALLOWED_HOSTS = setOf(
+            "github.com",
+            "api.github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com"
+        )
+
+        fun isTrustedReleaseUrl(url: String): Boolean {
+            val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            val host = uri.host?.lowercase() ?: return false
+            return host in ALLOWED_HOSTS || host.endsWith(".githubusercontent.com")
+        }
+
+        fun evaluateApkMetadata(
+            expectedPackageName: String,
+            archivePackageName: String?,
+            installedVersionCode: Long,
+            archiveVersionCode: Long,
+            installedCertSha256s: Set<String>,
+            archiveCertSha256s: Set<String>,
+            allowRollback: Boolean = false
+        ): ApkVerificationResult {
+            val baseExpected = expectedPackageName.removeSuffix(".debug")
+            if (archivePackageName != expectedPackageName && archivePackageName != baseExpected) {
+                return ApkVerificationResult(
+                    false,
+                    "Package ID mismatch: expected $expectedPackageName, got $archivePackageName."
+                )
+            }
+            if (!allowRollback && archiveVersionCode <= installedVersionCode) {
+                return ApkVerificationResult(
+                    false,
+                    "Downgrade blocked: archive versionCode ($archiveVersionCode) <= installed ($installedVersionCode)."
+                )
+            }
+            if (installedCertSha256s.isNotEmpty()) {
+                if (archiveCertSha256s.isEmpty() || archiveCertSha256s.intersect(installedCertSha256s).isEmpty()) {
+                    return ApkVerificationResult(
+                        false,
+                        "Signing certificate mismatch: downloaded APK was not signed by the official release key."
+                    )
+                }
+            }
+            return ApkVerificationResult(true)
+        }
 
         fun normalizeVersion(raw: String): String =
             raw.trim().removePrefix("v").removePrefix("V").substringBefore('-')

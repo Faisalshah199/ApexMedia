@@ -1,16 +1,47 @@
-# ApexMedia v2.0.0 Pro
+# ApexMedia v2.1.0 Pro
 
 **ApexMedia** (`com.apexmedia.player`) is a standalone, offline-first, ad-free Android video and music player engineered with Kotlin, Jetpack Compose (Material 3 adaptive phone/foldable/tablet layouts), MVVM + UDF, Room v3, Hilt, Coroutines/Flow, and AndroidX Media3 (`ExoPlayer` + `MediaLibraryService`).
 
-Designed to rival and surpass VLC, MX Player Pro, Poweramp, and MPV while staying ultra-lightweight (**4.1 MB ARM64 release APK**) and ultra-low battery.
+Designed to rival and surpass VLC, MX Player Pro, Poweramp, and MPV while staying ultra-lightweight (**4.15 MB ARM64 release APK**), strictly privacy-first, and ultra-low battery.
 
-## Key Capabilities (v2.0.0 Pro)
+## What's New in v2.1.0 Pro (Phase 1 Hardening & Global Readiness)
+
+### 1. Deterministic Back, Background Play & Quit Policy
+- **Hierarchical Back Handling:** Dismisses open dialogs, bottom sheets, selection modes, and browser sub-folders first before touching playback.
+- **Zero Accidental Background Play:** When Background Play is OFF (default), pressing Back in the Video or Audio player immediately saves the resume position, stops playback cleanly, abandons audio focus, and returns to the library—with **no PiP** and **no lingering background service**.
+- **Configurable Back Behavior:** Settings → Playback lets users choose between *Stop when BG Off (Default)*, *Always Stop & Exit*, or *Minimize to Background*.
+- **Smart Quit Confirmation:** Pressing Back on the main screen prompts **"Quit ApexMedia?"** (*Quit* / *Cancel*, plus *Keep Playing* if background media is active and a transfer warning if Wi-Fi Drop is running). Selecting *Quit* cleanly tears down playback, PiP, `ApexMediaSessionService`, and local network servers.
+- **Clean System Teardown:** Notification **Stop** button and swiping the task from Android Recents (`onTaskRemoved`) cleanly stop playback and persist resume state.
+
+### 2. Security, Privacy & Permanent Release Signing
+- **Hardened Private Vault:** Per-user 16-byte random salt **PBKDF2-HMAC-SHA256 (120,000 iterations)** with automatic seamless upgrade from v2.0.0 hashes, progressive wrong-attempt lockout (3→15s, 5→60s, 7+→300s), and configurable auto-lock timer.
+- **Encrypted Offline Backups:** Optional **AES-256-GCM** password-protected `.json` backups (`APEXENC1` envelope) alongside standard offline JSON backup/restore (Vault PIN hashes are never exported).
+- **Hardened Wi-Fi Drop Server:** Requires a session **6-digit pairing code** (returns HTTP `403` on missing/wrong code), displays an offline-generated scannable **QR code**, routes uploads into a staging sandbox with per-file **Approve / Reject** review, and enforces an auto-stop countdown timer.
+- **Cleartext HTTP Safeguards:** `network_security_config.xml` + explicit `CleartextHttpPolicy` warning banners whenever a user enters an unencrypted `http://` stream or LAN address.
+- **Verified Self-Updater (`direct` flavor) & Play Store Compliance (`play` flavor):**
+  - Dual product flavors: **`direct`** (GitHub Releases self-updater + `REQUEST_INSTALL_PACKAGES`) and **`play`** (Google Play compliant, zero `REQUEST_INSTALL_PACKAGES`, `ENABLE_SELF_UPDATER = false`).
+  - Locked to official GitHub repository hosts, requires `SHA256SUMS.txt` digest match, verifies APK package name, `versionCode`, and permanent release signing certificate before triggering installation, and supports Stable/Beta channels, in-app Changelog, and Rollback.
+- **Zero-Telemetry Local Diagnostics:** In-memory ring buffer + capped 256 KB disk crash/warning log with automatic PII/secret redaction and user-initiated SAF export.
+
+### 3. Localization (English, Urdu RTL, Arabic RTL), Accessibility & System Integration
+- **Full EN / UR / AR Localization:** ~165 UI strings localized across English (`values/`), Urdu (`values-ur/`, RTL), and Arabic (`values-ar/`, RTL) with live in-app locale and layout-direction switching.
+- **TalkBack Accessibility:** **0** missing (`null`) icon `contentDescription`s across the entire UI (locked by an automated regression test), plus Large Controls Mode and tactile haptic feedback toggle.
+- **First-Run Onboarding & System Surfaces:** Guided first-run setup with transparent permission rationale, Quick Settings Tile (`ApexQuickPlayTileService`), 4 static launcher shortcuts (`shortcuts.xml`), and both Compact (4×1) and Large (4×2) zero-polling home screen widgets.
+
+### 4. Performance, Battery & Modular Architecture
+- **ART Baseline Profile:** Curated `baseline-prof.txt` + `androidx.profileinstaller` compiled into both `direct` and `play` release APKs for faster cold startup and smooth scroll jank reduction.
+- **Bounded Memory & Disk Caches:** Strict **32 MB / 400-file LRU disk thumbnail cache** with one-tap cache cleanup, `onTrimMemory`/`onLowMemory` cache trimming, and Room SQLite pagination (`getMediaPaged` / `countMedia`).
+- **Modular Codebase:** Decomposed large screens and controllers into focused modules (`PlaybackController` + `PlaybackSidecarHelper`, `VideoPlayerScreen` + `VideoPlayerSheets`, `VideosLibraryScreen` + `MusicLibraryScreen`).
+
+---
+
+## Core Capabilities (v2.0.0 Pro + v2.1.0 Pro)
 
 ### Pro Video Cinema Engine (MX Pro + VLC + MPV)
 - **Formats & Streams:** MP4, MKV, AVI, MOV, WebM, TS, FLV, 3GP, plus user-initiated HLS (`.m3u8`), DASH (`.mpd`), RTSP (`rtsp://`), and HTTP/HTTPS streams (strictly blocked when **Offline-Only Mode** is enabled).
 - **Decoder Engine:** Hardware-accelerated MediaCodec playback (`AUTO` / `HARDWARE`) with automatic and manual software/FFmpeg fallback (`SOFTWARE`) via `ApexRenderersFactory`, `SoftwarePrioritizingMediaCodecSelector`, and `org.jellyfin.media3:media3-ffmpeg-decoder`.
 - **Auto Display Refresh-Rate Match:** Matches 24/25/30/60fps cinema cadence on Android 11+ displays (`Surface.setFrameRate`).
-- **Dual Subtitles + Search + Auto-Sync:** Primary bottom & secondary top subtitle overlays, full-text dialogue search & tap-to-jump, **One-Tap Auto-Sync**, embedded + external `.srt`/`.ass`/`.ssa`/`.vtt` parsing with BOM/auto & manual charsets (`UTF-8`, `UTF-16`, `Windows-1252`, `Windows-1256`, `ISO-8859-1`, `Shift-JIS`, `GBK`, `KOI8-R`), styling, and live delay sync.
+- **Dual Subtitles + Search + Auto-Sync:** Primary bottom & secondary top subtitle overlays, full-text dialogue search & tap-to-jump, **One-Tap Auto-Sync**, embedded + external `.srt`/`.ass`/`.ssa`/`.vtt` parsing with BOM/auto & manual charsets (`UTF-8`, `UTF-16`, `Windows-1252`, `Windows-1256`, `ISO-8859-1`, `Shift-JIS`, `GBK`, `KOI8-R`), Urdu/Arabic RTL cue support, styling, and live delay sync.
 - **Embedded Chapters & Storyboard Scrubbing:** Pure-Kotlin MP4 `chpl` + Matroska/MKV EBML chapter parser with seekbar ticks & chapter sheet, plus 5-frame storyboard filmstrip preview while scrubbing.
 - **Binge-Watch Series Tools:** Smart Series Grouping (`S01E02`, `1x04`, `Ep 12`), per-series Auto-Skip Intro/Outro rules, and floating **"Up Next in 5s"** auto-play overlay.
 - **Lossless A-B Clip & Audio Exporter:** Zero-reencode `MediaExtractor` + `MediaMuxer` export of A-B loops to `.mp4` or `.m4a`.
@@ -22,33 +53,25 @@ Designed to rival and surpass VLC, MX Player Pro, Poweramp, and MPV while stayin
 - **Audiobook / Podcast Mode:** Auto-detects long-form audio (≥25 min or audiobook/podcast folders/genres) with `-30s/-15s/Play/+15s/+30s` transport, speed pill, Skip Silence, and chapter navigation.
 - **Offline Metadata, Cover & Lyrics Editor:** Edit tags, pick custom cover art saved offline, and edit synced `.lrc` / plain lyrics without intrusive MediaStore write prompts.
 
-### Library, Privacy Vault, LAN / Wi-Fi Drop, Theme Studio & Self-Updater
-- **Smart Library & Insights:** Cinema Hero Spotlight Banner, Smart Playlists (Lossless, Feature Movies, Unwatched, Short Clips, Top Played, Recently Added), Offline Library Insights dashboard, and gesture-driven swipe mini-player (swipe up to expand, left/right to skip).
-- **Biometric & PIN Private Media Vault:** Zero-bloat native Android API 28+ `BiometricPrompt` + salted SHA-256 PIN vault hiding locked folders & files across all queries until unlocked for the session.
-- **LAN / NAS & Temporary Wi-Fi Drop:** Built-in WebDAV (`PROPFIND`) & HTTP directory browser plus an on-demand local Wi-Fi drag-and-drop upload server (0% background drain when stopped).
-- **Theme Studio & Event-Driven AppWidget:** 6 presets including **True OLED Black (`#000000`)** and Android 12+ Material You, HUD glass opacity slider, compact list density, and a zero-polling home screen widget (`updatePeriodMillis="0"`).
-- **Full Offline JSON Backup & Restore:** One-tap SAF export/import of settings, playlists, bookmarks, DSP profiles, series rules, streams, and LAN shares (never exports Vault PIN hash).
-- **One-Tap GitHub Releases Self-Updater:** Built into Settings with SemVer checking, automatic ABI asset selection, SHA-256 verification against `SHA256SUMS.txt`, and direct `FileProvider` APK installer trigger.
-
-### Ultra-Low Battery & Lightweight Core
-- Event-driven main-looper playback ticker (starts only while playing; slows to 250ms in Low-Battery Guard `≤15%` or Power Saver; zero idle wake locks).
-- Hardware Audio Offload + 0% FFT CPU & GPU visualizer animation gating when paused, in Eco Guard, in Hardware Offload, or off-screen.
-- Persistent WebP disk thumbnail cache (`cacheDir/apex_thumbs/`), R8 full-mode shrinking, resource shrinking, and zero `appcompat` bloat (**4.1 MB / 320 entries ARM64 APK**).
-
-## Codec & Privacy Disclosure
-- **Zero Telemetry / Zero Ads:** No analytics, ad SDKs, crash-reporting trackers, or background network calls. All network features (streams, LAN, Wi-Fi Drop, update checks) are strictly user-initiated and blocked in Offline-Only Mode.
+## Codec, Privacy & Licensing Disclosure
+- **Zero Telemetry / Zero Ads:** No analytics, ad SDKs, crash-reporting trackers, or background network calls. See [`PRIVACY.md`](PRIVACY.md).
+- **License & Source Offer:** Distributed under GPL-3.0-or-later (matching bundled FFmpeg audio decoder). See [`LICENSE`](LICENSE) and F-Droid metadata in `fastlane/metadata/android/en-US/`.
 - **Open-Source Decoders:** Native FFmpeg audio decoding via `org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+2` (GPLv3) covering FLAC, ALAC, Opus, Vorbis, AC3, E-AC3, DTS, TrueHD, WMA, MP3, and AAC, paired with Android software `MediaCodec` video fallback. Proprietary vendor blobs (Dolby Vision profile layers, Widevine/PlayReady DRM) are excluded.
+- **Official Release Signing Certificate (SHA-256):** `85:4A:4E:44:B0:C2:BE:F2:10:51:B2:2A:B9:E4:75:88:BD:84:34:49:C1:EB:89:44:CA:02:37:61:40:B7:8B:16`
 
 ## Building & Verification
 
 ```bash
-# Run full 55-test unit, DSP, Room v3, 157-vector combinatorial matrix, Robolectric Compose UI, and Lint suite
-./gradlew testDebugUnitTest assembleDebugAndroidTest lintDebug lintRelease
+# Run all 71 unit, DSP, Room migration, fuzz, RTL/accessibility, 157-vector combinatorial, and Lint checks
+./gradlew testDirectDebugUnitTest assembleDirectDebugAndroidTest lintDirectDebug lintDirectRelease lintPlayRelease
 
-# Build signed R8-minified release APKs (arm64-v8a / armeabi-v7a / x86_64 / universal)
-./gradlew assembleRelease
+# Build signed R8-minified Direct APKs (arm64-v8a / armeabi-v7a / x86_64 / universal, with self-updater)
+./gradlew assembleDirectRelease
+
+# Build signed R8-minified Google Play APK (zero REQUEST_INSTALL_PACKAGES)
+./gradlew assemblePlayRelease
 ```
 
 Release signing reads from gitignored `keystore.properties` or environment variables (`APEX_KEYSTORE_PATH`, `APEX_KEYSTORE_PASSWORD`, `APEX_KEY_ALIAS`, `APEX_KEY_PASSWORD`).
 
-See [`docs/TEST_MATRIX.md`](docs/TEST_MATRIX.md) for the full 157-vector Feature Combination Test Matrix and verification report.
+See [`docs/TEST_MATRIX.md`](docs/TEST_MATRIX.md) for the full Feature Combination Test Matrix, v2.1.0 security/RTL/fuzz verification report, and resolved defects.

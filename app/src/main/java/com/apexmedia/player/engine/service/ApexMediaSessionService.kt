@@ -9,17 +9,21 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
-import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.MediaItem as Media3MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.apexmedia.player.MainActivity
 import com.apexmedia.player.R
+import com.apexmedia.player.core.diagnostics.AppDiagnosticsLog
 import com.apexmedia.player.core.model.AudioOutputRoute
 import com.apexmedia.player.core.model.MediaItem
 import com.apexmedia.player.data.repository.MediaLibraryRepository
@@ -38,9 +42,10 @@ import javax.inject.Inject
 
 /**
  * Unified Media3 MediaLibraryService providing:
- * - Foreground playback notification & lock-screen controls
+ * - Foreground playback notification & lock-screen controls with explicit Stop button
+ * - Clean stop on swipe-away from Recents (`onTaskRemoved`) & explicit stop action
  * - Bluetooth AVRCP metadata & hardware media button handling
- * - Android Auto browsable media tree (Recent, Videos, Songs, Favorites, Playlists)
+ * - Android Auto browsable media tree (Recent, Videos, Songs, Favorites)
  * - Noisy disconnect pause & opt-in (default OFF) resume-on-Bluetooth/headset connect
  */
 @AndroidEntryPoint
@@ -57,6 +62,15 @@ class ApexMediaSessionService : MediaLibraryService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var audioManager: AudioManager? = null
     private var noisyReceiverRegistered = false
+
+    private val stopSessionCommand = SessionCommand(ACTION_STOP_PLAYBACK, Bundle.EMPTY)
+
+    private val stopCommandButton: CommandButton by lazy {
+        CommandButton.Builder(CommandButton.ICON_STOP)
+            .setDisplayName(getString(R.string.action_stop))
+            .setSessionCommand(stopSessionCommand)
+            .build()
+    }
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -83,12 +97,41 @@ class ApexMediaSessionService : MediaLibraryService() {
 
     private val librarySessionCallback = object : MediaLibrarySession.Callback {
 
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val baseResult = super.onConnect(session, controller)
+            val sessionCommands = baseResult.availableSessionCommands
+                .buildUpon()
+                .add(stopSessionCommand)
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(baseResult.availablePlayerCommands)
+                .setCustomLayout(listOf(stopCommandButton))
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_STOP_PLAYBACK) {
+                stopPlaybackAndServiceCleanly()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
             params: LibraryParams?
         ): ListenableFuture<LibraryResult<Media3MediaItem>> {
-            val rootItem = browsableFolder(NODE_ROOT, "ApexMedia")
+            val rootItem = browsableFolder(NODE_ROOT, getString(R.string.app_name))
             return Futures.immediateFuture(LibraryResult.ofItem(rootItem, params))
         }
 
@@ -109,15 +152,10 @@ class ApexMediaSessionService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<Media3MediaItem>
         ): ListenableFuture<MutableList<Media3MediaItem>> = serviceScope.future {
-            val resolved = mediaItems.mapNotNull { item ->
+            mediaItems.mapNotNull { item ->
                 val domain = repository.getMediaById(item.mediaId)
-                if (domain != null) {
-                    domain.toBrowsableMedia3Item()
-                } else {
-                    item
-                }
+                if (domain != null) domain.toBrowsableMedia3Item() else item
             }.toMutableList()
-            resolved
         }
     }
 
@@ -165,20 +203,37 @@ class ApexMediaSessionService : MediaLibraryService() {
 
         mediaLibrarySession = MediaLibrarySession.Builder(this, player, librarySessionCallback)
             .setSessionActivity(sessionActivity)
+            .setCustomLayout(listOf(stopCommandButton))
             .setId(SESSION_ID)
             .build()
 
         registerAudioRoutingCallbacks()
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_PLAYBACK) {
+            stopPlaybackAndServiceCleanly()
+            return START_NOT_STICKY
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         mediaLibrarySession
 
+    /**
+     * Swiping the app from Android Recents always saves resume position, stops playback,
+     * removes the foreground media notification, and terminates the service cleanly.
+     */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = mediaLibrarySession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
-            stopSelf()
-        }
+        stopPlaybackAndServiceCleanly()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    fun stopPlaybackAndServiceCleanly() {
+        playbackController.stopAndSaveResume()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -201,20 +256,30 @@ class ApexMediaSessionService : MediaLibraryService() {
             noisyReceiverRegistered = true
         }
         audioManager = getSystemService(AudioManager::class.java)
-        runCatching {
+        try {
             audioManager?.registerAudioDeviceCallback(
                 audioDeviceCallback,
                 Handler(Looper.getMainLooper())
             )
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("MediaSessionService", "Failed registering audio device callback", err)
         }
     }
 
     private fun unregisterAudioRoutingCallbacks() {
         if (noisyReceiverRegistered) {
-            runCatching { unregisterReceiver(becomingNoisyReceiver) }
+            try {
+                unregisterReceiver(becomingNoisyReceiver)
+            } catch (err: Throwable) {
+                AppDiagnosticsLog.record("MediaSessionService", "Unregister noisy receiver error", err)
+            }
             noisyReceiverRegistered = false
         }
-        runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
+        try {
+            audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("MediaSessionService", "Unregister audio callback error", err)
+        }
     }
 
     private fun mapOutputDevice(device: AudioDeviceInfo): AudioOutputRoute? {
@@ -265,6 +330,7 @@ class ApexMediaSessionService : MediaLibraryService() {
     companion object {
         const val SESSION_ID = "apex_media_unified_session"
         const val NOTIFICATION_CHANNEL_ID = "apex_media_playback_channel"
+        const val ACTION_STOP_PLAYBACK = "com.apexmedia.player.action.STOP_PLAYBACK"
         const val NODE_ROOT = "apex_root"
         const val NODE_RECENT = "apex_recent"
         const val NODE_SONGS = "apex_songs"

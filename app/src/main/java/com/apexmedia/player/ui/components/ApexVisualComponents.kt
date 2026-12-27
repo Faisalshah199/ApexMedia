@@ -138,7 +138,7 @@ fun AsyncMediaThumbnail(
         } else {
             Icon(
                 imageVector = if (item.mediaType == MediaType.VIDEO) Icons.Default.Movie else Icons.Default.MusicNote,
-                contentDescription = null,
+                contentDescription = item.title,
                 tint = if (item.mediaType == MediaType.VIDEO) SkyAccent.copy(alpha = 0.85f) else VioletAccent.copy(alpha = 0.9f),
                 modifier = Modifier.size(iconSize)
             )
@@ -167,7 +167,7 @@ fun GlassBadge(
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+                Icon(icon, contentDescription = text, tint = tint, modifier = Modifier.size(14.dp))
             }
             Text(
                 text = text,

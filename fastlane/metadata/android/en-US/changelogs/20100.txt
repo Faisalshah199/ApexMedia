@@ -1,0 +1,5 @@
+ApexMedia v2.1.0 Pro:
+- Clean Back & Quit architecture: Back inside the player stops playback & saves resume cleanly when Background Play is OFF (no unwanted PiP or background service); main screen Back asks "Quit ApexMedia?" with active transfer warnings & optional Keep Playing.
+- Security hardening: Wi-Fi Drop 6-digit pairing code + QR + per-file Approve/Reject + auto-stop timer; Vault PBKDF2-HMAC-SHA256 with random per-user salt, wrong-attempt lockout & auto-lock; AES-256-GCM encrypted backups; cleartext HTTP warnings; verified self-updater with mandatory SHA-256 & signing certificate checks.
+- Full Urdu & Arabic RTL localization, 0 null TalkBack descriptions, first-run onboarding, haptics & large controls, Quick Settings tile, launcher shortcuts, and 4x2 OLED widget.
+- Performance & quality: ART Baseline Profile, 32 MB / 400-file thumbnail LRU cache cap, memory-pressure cache trim, modularized player/library files, and direct vs Google Play flavors.

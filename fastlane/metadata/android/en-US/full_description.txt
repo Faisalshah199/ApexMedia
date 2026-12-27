@@ -1,0 +1,7 @@
+ApexMedia is a lightweight, 100% offline-first, ad-free Android video and Hi-Res music player built with Jetpack Compose and AndroidX Media3 + FFmpeg software audio decoding.
+
+Key Features:
+- Cinema Video Player: MP4, MKV, AVI, MOV, WebM, TS, FLV, 3GP, plus optional HLS/DASH/RTSP streams; automatic HW-to-SW/FFmpeg fallback; multi-audio tracks with per-track sync delay; dual subtitles (.srt/.ass/.vtt) with dialogue search & one-tap sync; brightness/volume/scrub/pinch-zoom gestures; Kids Lock; A-B loop & lossless clip export; PiP & background audio opt-in.
+- Hi-Res Music Studio: Gapless FLAC/ALAC/WAV/Opus/OGG/AAC/MP3 playback, ReplayGain, 10-band parametric EQ with AutoEQ presets, DRC Night Mode, BS2B crossfeed, per-device DSP profiles, live PCM spectrum visualizer, synced LRC lyrics, and offline metadata/cover editor.
+- Privacy & Security: Zero telemetry, Strict Offline-Only mode, Biometric + PBKDF2-HMAC-SHA256 Private Media Vault with lockout & auto-lock, pairing-code + QR + per-file approval Wi-Fi Drop server, AES-256-GCM encrypted backups, and local crash log export.
+- Accessibility & Languages: Full English, Urdu (RTL), and Arabic (RTL) support, TalkBack labels, large player controls, Quick Settings tile, app shortcuts, and 4x1 / 4x2 OLED home widgets.

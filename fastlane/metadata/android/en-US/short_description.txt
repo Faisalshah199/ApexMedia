@@ -1,0 +1,1 @@
+Lightweight offline-first video & Hi-Res music player with FFmpeg & 10-band EQ.

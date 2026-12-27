@@ -1,0 +1,23 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+
+ApexMedia
+Copyright (c) 2026 ApexMedia Contributors
+
+ApexMedia is free open-source software distributed under the terms of the
+GNU General Public License, Version 3 or (at your option) any later version
+(GPL-3.0-or-later), compatible with the bundled Jellyfin Media3 FFmpeg audio
+decoder extension (`org.jellyfin.media3:media3-ffmpeg-decoder`).
+
+Full license text: https://www.gnu.org/licenses/gpl-3.0.txt
+
+Corresponding Source Offer:
+The complete corresponding source code for every ApexMedia release build is
+publicly published at:
+https://github.com/Faisalshah199/ApexMedia
+
+Third-Party Components:
+- AndroidX Media3, Jetpack Compose, Room, DataStore, ProfileInstaller, Hilt:
+  Apache License 2.0
+- Jellyfin Media3 FFmpeg Decoder Extension:
+  GNU General Public License v3.0 (GPL-3.0)
+- Proprietary DRM and vendor codec blobs are intentionally excluded.

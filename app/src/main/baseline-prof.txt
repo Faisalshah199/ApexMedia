@@ -1,0 +1,22 @@
+# ApexMedia ART Baseline Profile (v2.1.0)
+# Pre-compiles cold-start, Compose shell, Room DAO, playback engine, and DSP hot paths
+# via androidx.profileinstaller for faster startup and reduced first-frame jank.
+HSPLcom/apexmedia/player/ApexMediaApplication;->**(**)**
+HSPLcom/apexmedia/player/MainActivity;->**(**)**
+HSPLcom/apexmedia/player/ui/ApexAppKt;->**(**)**
+HSPLcom/apexmedia/player/ui/theme/ThemeKt;->**(**)**
+HSPLcom/apexmedia/player/feature/library/LibraryViewModel;->**(**)**
+HSPLcom/apexmedia/player/feature/library/VideosLibraryScreenKt;->**(**)**
+HSPLcom/apexmedia/player/feature/library/MusicLibraryScreenKt;->**(**)**
+HSPLcom/apexmedia/player/feature/video/VideoPlayerScreenKt;->**(**)**
+HSPLcom/apexmedia/player/feature/audio/AudioPlayerScreenKt;->**(**)**
+HSPLcom/apexmedia/player/engine/playback/PlaybackController;->**(**)**
+HSPLcom/apexmedia/player/engine/playback/PlaybackSidecarHelper;->**(**)**
+HSPLcom/apexmedia/player/engine/playback/BackAndQuitPolicy;->**(**)**
+HSPLcom/apexmedia/player/engine/playback/MediaMetadataExtractor;->**(**)**
+HSPLcom/apexmedia/player/engine/dsp/ApexDspAudioProcessor;->**(**)**
+HSPLcom/apexmedia/player/engine/subtitle/SubtitleParserEngine;->**(**)**
+HSPLcom/apexmedia/player/core/database/ApexDatabase;->**(**)**
+HSPLcom/apexmedia/player/core/database/MediaDao_Impl;->**(**)**
+HSPLcom/apexmedia/player/core/datastore/SettingsRepository;->**(**)**
+HSPLcom/apexmedia/player/core/security/VaultAuthHelper;->**(**)**

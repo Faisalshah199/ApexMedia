@@ -2,6 +2,8 @@ package com.apexmedia.player.ui.navigation
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +34,10 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -40,11 +46,14 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
@@ -64,6 +73,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -72,7 +83,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.apexmedia.player.R
+import com.apexmedia.player.core.model.AppLanguage
 import com.apexmedia.player.core.model.AudioOutputRoute
+import com.apexmedia.player.core.model.BackBehaviorMode
 import com.apexmedia.player.core.model.GestureHudConfig
 import com.apexmedia.player.core.model.MediaBookmark
 import com.apexmedia.player.core.model.MediaChapter
@@ -81,36 +95,44 @@ import com.apexmedia.player.core.model.MediaType
 import com.apexmedia.player.core.model.NetworkShare
 import com.apexmedia.player.core.model.SmartPlaylistKind
 import com.apexmedia.player.core.model.ThemePreset
+import com.apexmedia.player.core.model.UpdateChannel
 import com.apexmedia.player.core.model.VideoPicturePreset
 import com.apexmedia.player.core.model.VideoTransformState
 import com.apexmedia.player.engine.dsp.ApexDspAudioProcessor
 import com.apexmedia.player.engine.network.RemoteBrowseEntry
+import com.apexmedia.player.engine.playback.BackAndQuitPolicy
 import com.apexmedia.player.engine.playback.MediaMetadataExtractor
 import com.apexmedia.player.engine.playback.PlaybackSnapshot
+import com.apexmedia.player.engine.playback.PlayerBackAction
+import com.apexmedia.player.engine.playback.QuitDialogState
 import com.apexmedia.player.engine.updater.AvailableRelease
+import com.apexmedia.player.engine.updater.SelfUpdateState
 import com.apexmedia.player.feature.audio.AudioPlayerScreen
+import com.apexmedia.player.feature.browser.BrowserMode
 import com.apexmedia.player.feature.browser.FileBrowserScreen
 import com.apexmedia.player.feature.library.LibraryUiState
 import com.apexmedia.player.feature.library.MusicLibraryScreen
 import com.apexmedia.player.feature.library.VideosLibraryScreen
+import com.apexmedia.player.feature.onboarding.FirstRunOnboardingDialog
 import com.apexmedia.player.feature.queue.QueueAndHistoryScreen
 import com.apexmedia.player.feature.settings.SettingsScreen
 import com.apexmedia.player.feature.video.PlayerSheet
 import com.apexmedia.player.feature.video.VideoPlayerScreen
 import com.apexmedia.player.feature.video.VideoPlayerUiState
 import com.apexmedia.player.ui.components.AsyncMediaThumbnail
+import com.apexmedia.player.ui.theme.AmberHighlight
 import com.apexmedia.player.ui.theme.GlassBorder
 import com.apexmedia.player.ui.theme.SkyAccent
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class TopDestination(val label: String, val icon: ImageVector) {
-    VIDEOS("Videos", Icons.Default.Movie),
-    MUSIC("Music", Icons.Default.MusicNote),
-    FOLDERS("Folders", Icons.Default.Folder),
-    QUEUE("Queue", Icons.AutoMirrored.Filled.QueueMusic),
-    SETTINGS("Settings", Icons.Default.Settings)
+enum class TopDestination(@StringRes val labelRes: Int, val label: String, val icon: ImageVector) {
+    VIDEOS(R.string.nav_videos, "Videos", Icons.Default.Movie),
+    MUSIC(R.string.nav_music, "Music", Icons.Default.MusicNote),
+    FOLDERS(R.string.nav_folders, "Folders", Icons.Default.Folder),
+    QUEUE(R.string.nav_queue, "Queue", Icons.AutoMirrored.Filled.QueueMusic),
+    SETTINGS(R.string.nav_settings, "Settings", Icons.Default.Settings)
 }
 
 enum class FullScreenOverlay {
@@ -141,19 +163,52 @@ fun ApexAppShell(
     onPickCustomArtwork: () -> Unit = {},
     pendingPickedArtworkUri: Uri? = null,
     onClearPendingArtwork: () -> Unit = {},
-    onExportBackup: () -> Unit = {},
+    onExportBackup: (String?) -> Unit = {},
     onRestoreBackup: () -> Unit = {},
+    pendingEncryptedRestoreUri: Uri? = null,
+    onSubmitBackupRestorePassphrase: (Uri, String) -> Unit = { _, _ -> },
+    onDismissBackupRestorePassphrase: () -> Unit = {},
+    onExportDiagnostics: () -> Unit = {},
+    onRequestPermissions: () -> Unit = {},
+    onStopPlaybackAndExitPlayer: () -> Unit = { onChangeOverlay(FullScreenOverlay.NONE) },
+    onQuitApp: () -> Unit = {},
+    onKeepPlayingInBackground: () -> Unit = {},
+    shortcutDestination: TopDestination? = null,
+    shortcutBrowserMode: BrowserMode = BrowserMode.LOCAL,
+    onShortcutConsumed: () -> Unit = {},
     loadCustomLyricsText: (String) -> String = { "" },
     modifier: Modifier = Modifier
 ) {
     var selectedDest by rememberSaveable { mutableStateOf(TopDestination.VIDEOS) }
     var isFloatingVideoVisible by rememberSaveable { mutableStateOf(false) }
+    var showQuitDialog by remember { mutableStateOf(false) }
+    var requestedBrowserMode by remember { mutableStateOf(BrowserMode.LOCAL) }
     val useRail = widthSizeClass != WindowWidthSizeClass.Compact
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded
+
+    LaunchedEffect(shortcutDestination, shortcutBrowserMode) {
+        if (shortcutDestination != null) {
+            selectedDest = shortcutDestination
+            requestedBrowserMode = shortcutBrowserMode
+            onShortcutConsumed()
+        }
+    }
 
     LaunchedEffect(activeOverlay, videoUiState.inPipMode) {
         if (activeOverlay == FullScreenOverlay.VIDEO_PLAYER || videoUiState.inPipMode) {
             isFloatingVideoVisible = false
+        }
+    }
+
+    val handlePlayerBack: () -> Unit = {
+        val action = BackAndQuitPolicy.resolvePlayerBackAction(
+            backBehaviorMode = libraryState.settings.backBehaviorMode,
+            backgroundPlayEnabled = libraryState.settings.backgroundPlayEnabled,
+            playbackMode = playbackState.playbackMode
+        )
+        when (action) {
+            PlayerBackAction.STOP_AND_EXIT_TO_LIBRARY -> onStopPlaybackAndExitPlayer()
+            PlayerBackAction.KEEP_PLAYING_IN_BACKGROUND -> onChangeOverlay(FullScreenOverlay.NONE)
         }
     }
 
@@ -162,7 +217,7 @@ fun ApexAppShell(
             snapshot = playbackState,
             uiState = videoUiState,
             exoPlayerProvider = exoPlayerProvider,
-            onBack = { onChangeOverlay(FullScreenOverlay.NONE) },
+            onBack = handlePlayerBack,
             onEnterPip = onEnterPip,
             onPickExternalSubtitle = onPickExternalSubtitle,
             onToggleControls = onVideoAction.onToggleControls,
@@ -245,7 +300,7 @@ fun ApexAppShell(
             snapshot = playbackState,
             artworkBitmap = currentArtwork,
             spectrumBands = spectrumBands,
-            onBack = { onChangeOverlay(FullScreenOverlay.NONE) },
+            onBack = handlePlayerBack,
             onTogglePlayPause = onVideoAction.onTogglePlayPause,
             onSeekTo = onVideoAction.onSeekTo,
             onSkipNext = onVideoAction.onSkipNext,
@@ -275,6 +330,20 @@ fun ApexAppShell(
             modifier = modifier
         )
         return
+    }
+
+    // Main-Screen Back hierarchy: dismiss Quit dialog / floating window first, else prompt "Quit ApexMedia?"
+    BackHandler {
+        when {
+            showQuitDialog -> showQuitDialog = false
+            isFloatingVideoVisible -> {
+                isFloatingVideoVisible = false
+                if (!libraryState.settings.backgroundPlayEnabled) {
+                    onStopPlaybackAndExitPlayer()
+                }
+            }
+            else -> showQuitDialog = true
+        }
     }
 
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
@@ -308,11 +377,12 @@ fun ApexAppShell(
                         }
                         NavigationBar(modifier = Modifier.testTag("bottom_nav_bar")) {
                             TopDestination.entries.forEach { dest ->
+                                val localizedLabel = stringResource(dest.labelRes)
                                 NavigationBarItem(
                                     selected = selectedDest == dest,
                                     onClick = { selectedDest = dest },
-                                    icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                    label = { Text(dest.label, maxLines = 1) },
+                                    icon = { Icon(dest.icon, contentDescription = localizedLabel) },
+                                    label = { Text(localizedLabel, maxLines = 1) },
                                     modifier = Modifier.testTag("nav_${dest.name}")
                                 )
                             }
@@ -329,11 +399,12 @@ fun ApexAppShell(
                 if (useRail) {
                     NavigationRail(modifier = Modifier.testTag("adaptive_nav_rail")) {
                         TopDestination.entries.forEach { dest ->
+                            val localizedLabel = stringResource(dest.labelRes)
                             NavigationRailItem(
                                 selected = selectedDest == dest,
                                 onClick = { selectedDest = dest },
-                                icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                label = { Text(dest.label) },
+                                icon = { Icon(dest.icon, contentDescription = localizedLabel) },
+                                label = { Text(localizedLabel) },
                                 modifier = Modifier.testTag("rail_${dest.name}")
                             )
                         }
@@ -378,6 +449,7 @@ fun ApexAppShell(
 
                         TopDestination.FOLDERS -> FileBrowserScreen(
                             uiState = libraryState,
+                            initialMode = requestedBrowserMode,
                             onPickSafFolder = onPickSafFolder,
                             onOpenFolder = onLibraryAction.onOpenFolder,
                             onFilterSelected = onLibraryAction.onBrowserFilterSelected,
@@ -398,7 +470,9 @@ fun ApexAppShell(
                             onBrowseNetworkShare = onLibraryAction.onBrowseNetworkShare,
                             onCloseLanBrowser = onLibraryAction.onCloseLanBrowser,
                             onPlayRemoteEntry = onLibraryAction.onPlayRemoteEntry,
-                            onToggleWifiDrop = onLibraryAction.onToggleWifiDrop
+                            onToggleWifiDrop = onLibraryAction.onToggleWifiDrop,
+                            onApproveWifiUpload = onLibraryAction.onApproveWifiUpload,
+                            onRejectWifiUpload = onLibraryAction.onRejectWifiUpload
                         )
 
                         TopDestination.QUEUE -> QueueAndHistoryScreen(
@@ -418,6 +492,8 @@ fun ApexAppShell(
                             safRoots = libraryState.safRoots,
                             deviceDspProfiles = libraryState.deviceDspProfiles,
                             selfUpdateState = libraryState.selfUpdateState,
+                            thumbnailCacheBytes = libraryState.thumbnailCacheBytes,
+                            thumbnailCacheFiles = libraryState.thumbnailCacheFiles,
                             onOfflineOnlyChanged = onLibraryAction.onOfflineOnlyChanged,
                             onDefaultDecoderChanged = onLibraryAction.onDefaultDecoderChanged,
                             onDoubleTapSeekChanged = onLibraryAction.onDoubleTapSeekChanged,
@@ -440,9 +516,17 @@ fun ApexAppShell(
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
                             onGithubRepoChanged = onLibraryAction.onGithubRepoChanged,
+                            onUpdateChannelChanged = onLibraryAction.onUpdateChannelChanged,
                             onCheckForUpdate = onLibraryAction.onCheckForUpdate,
                             onDownloadAndInstallUpdate = onLibraryAction.onDownloadAndInstallUpdate,
-                            onInstallReadyApk = onLibraryAction.onInstallReadyApk
+                            onInstallReadyApk = onLibraryAction.onInstallReadyApk,
+                            onBackgroundPlayChanged = onLibraryAction.onBackgroundPlayChanged,
+                            onBackBehaviorChanged = onLibraryAction.onBackBehaviorChanged,
+                            onAppLanguageChanged = onLibraryAction.onAppLanguageChanged,
+                            onVaultAutoLockMinutesChanged = onLibraryAction.onVaultAutoLockMinutesChanged,
+                            onWifiDropAutoStopMinutesChanged = onLibraryAction.onWifiDropAutoStopMinutesChanged,
+                            onClearThumbnailCache = onLibraryAction.onClearThumbnailCache,
+                            onExportDiagnostics = onExportDiagnostics
                         )
                     }
 
@@ -501,13 +585,150 @@ fun ApexAppShell(
                 onTogglePlayPause = onVideoAction.onTogglePlayPause,
                 onClose = {
                     isFloatingVideoVisible = false
-                    if (playbackState.isPlaying) {
+                    if (!libraryState.settings.backgroundPlayEnabled) {
+                        onStopPlaybackAndExitPlayer()
+                    } else if (playbackState.isPlaying) {
                         onVideoAction.onTogglePlayPause()
                     }
                 }
             )
         }
     }
+
+    // First-Run Onboarding (shown cleanly once until user finishes or skips)
+    if (!libraryState.settings.hasCompletedOnboarding) {
+        FirstRunOnboardingDialog(
+            onRequestPermissions = onRequestPermissions,
+            onComplete = {
+                onLibraryAction.onCompleteOnboarding()
+                onRequestPermissions()
+            }
+        )
+    }
+
+    // Main-Screen "Quit ApexMedia?" Dialog with optional Keep Playing + Active Transfer Warning
+    if (showQuitDialog) {
+        val quitState = BackAndQuitPolicy.buildQuitDialogState(
+            isPlaying = playbackState.isPlaying,
+            backgroundPlayEnabled = libraryState.settings.backgroundPlayEnabled,
+            playbackMode = playbackState.playbackMode,
+            isWifiDropRunning = libraryState.wifiDropState.isRunning,
+            pendingWifiUploads = libraryState.wifiDropState.pendingUploads.size,
+            isUpdateDownloading = libraryState.selfUpdateState is SelfUpdateState.Downloading
+        )
+        QuitApexMediaDialog(
+            quitState = quitState,
+            onQuit = {
+                showQuitDialog = false
+                onQuitApp()
+            },
+            onKeepPlaying = {
+                showQuitDialog = false
+                onKeepPlayingInBackground()
+            },
+            onCancel = { showQuitDialog = false }
+        )
+    }
+
+    // Encrypted Backup Restore Passphrase Prompt
+    pendingEncryptedRestoreUri?.let { restoreUri ->
+        var pass by remember(restoreUri) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = onDismissBackupRestorePassphrase,
+            title = { Text(stringResource(R.string.backup_decrypt_dialog_title)) },
+            text = {
+                OutlinedTextField(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    label = { Text(stringResource(R.string.backup_passphrase_label)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.testTag("backup_decrypt_passphrase_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = pass.isNotEmpty(),
+                    onClick = { onSubmitBackupRestorePassphrase(restoreUri, pass) }
+                ) { Text(stringResource(R.string.action_unlock)) }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissBackupRestorePassphrase) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+}
+
+@Composable
+fun QuitApexMediaDialog(
+    quitState: QuitDialogState,
+    onQuit: () -> Unit,
+    onKeepPlaying: () -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        modifier = Modifier.testTag("quit_apex_dialog"),
+        title = { Text(stringResource(R.string.quit_dialog_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(R.string.quit_dialog_message), style = MaterialTheme.typography.bodyMedium)
+                quitState.transferWarningDetail?.let { detail ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = AmberHighlight.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, AmberHighlight.copy(alpha = 0.6f)),
+                        modifier = Modifier.testTag("quit_transfer_warning")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = stringResource(R.string.cd_warning),
+                                tint = AmberHighlight,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                stringResource(R.string.quit_dialog_transfer_warning, detail),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberHighlight
+                            )
+                        }
+                    }
+                }
+                if (quitState.showKeepPlayingOption) {
+                    OutlinedButton(
+                        onClick = onKeepPlaying,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("quit_keep_playing_btn")
+                    ) {
+                        Text(stringResource(R.string.quit_action_keep_playing))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onQuit,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("quit_confirm_btn")
+            ) {
+                Text(stringResource(R.string.quit_action_quit))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("quit_cancel_btn")
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }
 
 @Composable
@@ -599,7 +820,7 @@ private fun FloatingMiniVideoWindow(
             ) {
                 Icon(
                     imageVector = if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
+                    contentDescription = if (snapshot.isPlaying) stringResource(R.string.action_pause) else stringResource(R.string.action_play),
                     tint = SkyAccent,
                     modifier = Modifier.size(18.dp)
                 )
@@ -665,7 +886,6 @@ private fun MiniPlayerBar(
         tonalElevation = 8.dp
     ) {
         Column {
-            // Subtle gesture pill handle (swipe up to expand, left/right to skip)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -704,12 +924,12 @@ private fun MiniPlayerBar(
                 IconButton(onClick = onTogglePlayPause) {
                     Icon(
                         imageVector = if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
+                        contentDescription = if (snapshot.isPlaying) stringResource(R.string.action_pause) else stringResource(R.string.action_play),
                         tint = SkyAccent
                     )
                 }
                 IconButton(onClick = onSkipNext) {
-                    Icon(Icons.Default.SkipNext, contentDescription = "Next")
+                    Icon(Icons.Default.SkipNext, contentDescription = stringResource(R.string.action_next))
                 }
             }
             LinearProgressIndicator(
@@ -784,6 +1004,8 @@ data class LibraryCallbacks(
     val onCloseLanBrowser: () -> Unit = {},
     val onPlayRemoteEntry: (RemoteBrowseEntry) -> Unit = {},
     val onToggleWifiDrop: () -> Unit = {},
+    val onApproveWifiUpload: (String) -> Unit = {},
+    val onRejectWifiUpload: (String) -> Unit = {},
     val onThemePresetChanged: (ThemePreset) -> Unit = {},
     val onGlassOpacityChanged: (Float) -> Unit = {},
     val onCompactDensityChanged: (Boolean) -> Unit = {},
@@ -793,9 +1015,17 @@ data class LibraryCallbacks(
     val onLowBatteryGuardChanged: (Boolean) -> Unit = {},
     val onAudiobookAutoModeChanged: (Boolean) -> Unit = {},
     val onGithubRepoChanged: (String) -> Unit = {},
+    val onUpdateChannelChanged: (UpdateChannel) -> Unit = {},
     val onCheckForUpdate: () -> Unit = {},
-    val onDownloadAndInstallUpdate: (AvailableRelease) -> Unit = {},
-    val onInstallReadyApk: (File) -> Unit = {}
+    val onDownloadAndInstallUpdate: (AvailableRelease, Boolean) -> Unit = { _, _ -> },
+    val onInstallReadyApk: (File) -> Unit = {},
+    val onBackgroundPlayChanged: (Boolean) -> Unit = {},
+    val onBackBehaviorChanged: (BackBehaviorMode) -> Unit = {},
+    val onAppLanguageChanged: (AppLanguage) -> Unit = {},
+    val onVaultAutoLockMinutesChanged: (Int) -> Unit = {},
+    val onWifiDropAutoStopMinutesChanged: (Int) -> Unit = {},
+    val onClearThumbnailCache: () -> Unit = {},
+    val onCompleteOnboarding: () -> Unit = {}
 )
 
 data class VideoCallbacks(

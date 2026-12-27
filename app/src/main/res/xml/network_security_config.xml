@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Official update & release endpoints strictly enforce HTTPS (cleartext forbidden). -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+    </domain-config>
+
+    <!-- User-initiated local LAN (WebDAV/HTTP NAS) & local network streams may use cleartext HTTP,
+         guarded in-app by explicit cleartext warnings and strict Offline-Only Mode enforcement. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

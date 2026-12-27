@@ -9,7 +9,6 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -27,6 +26,7 @@ import androidx.media3.extractor.mp3.Mp3Extractor
 import com.apexmedia.player.core.common.DispatcherProvider
 import com.apexmedia.player.core.common.FormatUtils
 import com.apexmedia.player.core.datastore.SettingsRepository
+import com.apexmedia.player.core.diagnostics.AppDiagnosticsLog
 import com.apexmedia.player.core.model.AspectRatioMode
 import com.apexmedia.player.core.model.AudioFocusState
 import com.apexmedia.player.core.model.AudioOutputRoute
@@ -99,7 +99,7 @@ class PlaybackController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val repository: MediaLibraryRepository,
     private val settingsRepository: SettingsRepository,
-    private val metadataExtractor: MediaMetadataExtractor,
+    internal val metadataExtractor: MediaMetadataExtractor,
     private val platformAudioEffects: PlatformAudioEffectsController,
     private val clipExporter: MediaClipExporter,
     private val dispatchers: DispatcherProvider
@@ -112,6 +112,7 @@ class PlaybackController @Inject constructor(
     private val audioDelayProcessor = AudioDelayProcessor()
     private val dspAudioProcessor = ApexDspAudioProcessor()
     private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
+    private val sidecarHelper = PlaybackSidecarHelper(context, repository, metadataExtractor, dispatchers)
 
     private val _state = MutableStateFlow(PlaybackSnapshot())
     val state: StateFlow<PlaybackSnapshot> = _state.asStateFlow()
@@ -273,6 +274,11 @@ class PlaybackController @Inject constructor(
                 error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED
 
             if (isDecoderFailure && _state.value.decoderMode != DecoderMode.SOFTWARE) {
+                AppDiagnosticsLog.record(
+                    tag = "Playback",
+                    message = "Hardware decoder failed (${error.errorCodeName}); falling back to software/FFmpeg",
+                    throwable = error
+                )
                 // Automatic Hardware -> Software/FFmpeg decoder fallback at exact playback position
                 _state.update {
                     it.copy(
@@ -284,6 +290,12 @@ class PlaybackController @Inject constructor(
                     setDecoderMode(DecoderMode.SOFTWARE)
                 }
             } else {
+                AppDiagnosticsLog.record(
+                    tag = "Playback",
+                    message = "Playback failed (${error.errorCodeName}): ${error.localizedMessage}",
+                    throwable = error,
+                    level = "ERROR"
+                )
                 stopTicker()
                 _state.update {
                     it.copy(
@@ -498,6 +510,76 @@ class PlaybackController @Inject constructor(
         refreshBatteryAndSpectrumState()
         pushWidgetUpdate()
         persistCurrentProgress(incrementPlayCount = false)
+    }
+
+    /**
+     * Stops playback completely, saves exact resume position to Room, releases audio focus,
+     * clears active playback mode/queue, and pushes stopped state to widgets.
+     * Used when pressing Back with Background Play OFF, tapping Notification Stop, swiping from Recents, or Quitting.
+     */
+    fun stopAndSaveResume() {
+        val snap = _state.value
+        val currentItem = snap.currentItem
+        val exactPos = exoPlayer?.currentPosition?.takeIf { it >= 0L } ?: snap.positionMs
+        val exactDur = exoPlayer?.duration?.takeIf { it != C.TIME_UNSET && it > 0L } ?: snap.durationMs
+
+        if (currentItem != null) {
+            scope.launch(dispatchers.io) {
+                try {
+                    repository.recordPlaybackProgress(
+                        item = currentItem,
+                        positionMs = exactPos,
+                        durationMs = exactDur,
+                        incrementPlayCount = false
+                    )
+                } catch (err: Throwable) {
+                    AppDiagnosticsLog.record("Playback", "Failed saving resume position on stop", err)
+                }
+            }
+        }
+
+        stopTicker()
+        dspAudioProcessor.setSpectrumEnabled(false)
+        speedBeforeHoldBoost = null
+        upNextTriggerAccumMs = 0L
+
+        try {
+            exoPlayer?.pause()
+            exoPlayer?.stop()
+            exoPlayer?.clearMediaItems()
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("Playback", "Error stopping ExoPlayer cleanly", err)
+        }
+
+        focusRequest?.let { req ->
+            try {
+                audioManager?.abandonAudioFocusRequest(req)
+            } catch (err: Throwable) {
+                AppDiagnosticsLog.record("AudioFocus", "Failed abandoning audio focus", err)
+            }
+            focusRequest = null
+        }
+
+        _state.update {
+            it.copy(
+                queue = emptyList(),
+                currentIndex = -1,
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                bufferedPositionMs = 0L,
+                playbackMode = PlaybackMode.NORMAL,
+                wasPlayingBeforeTransientFocusLoss = false,
+                isHoldSpeedBoostActive = false,
+                upNextCandidate = null,
+                upNextCountdownSec = null,
+                sleepTimer = SleepTimerState(),
+                abLoop = it.abLoop.clear(),
+                playbackError = null
+            )
+        }
+        pushWidgetUpdate()
     }
 
     fun togglePlayPause() {
@@ -1055,25 +1137,9 @@ class PlaybackController @Inject constructor(
         uri: Uri,
         label: String = uri.lastPathSegment ?: "External Subtitle",
         encoding: SubtitleEncoding = _state.value.subtitleStyle.encoding
-    ) = withContext(dispatchers.io) {
-        val bytes = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull() ?: return@withContext
-
-        val parsed = SubtitleParserEngine.parse(bytes, filename = label, encoding = encoding)
-        val extId = "ext_${uri.toString().hashCode()}"
-        val extTrack = SubtitleTrackInfo(
-            id = extId,
-            groupIndex = -1,
-            trackIndex = -1,
-            label = label,
-            language = parsed.detectedCharset,
-            format = parsed.format.name,
-            isExternal = true,
-            externalUri = uri.toString(),
-            isSelected = true
-        )
-
+    ) {
+        val (extTrack, parsed) = sidecarHelper.parseExternalSubtitle(uri, label, encoding) ?: return
+        val extId = extTrack.id
         withContext(dispatchers.main) {
             exoPlayer?.let { p ->
                 p.trackSelectionParameters = p.trackSelectionParameters
@@ -1131,12 +1197,8 @@ class PlaybackController @Inject constructor(
         uri: Uri,
         label: String = uri.lastPathSegment ?: "Secondary Subtitle",
         encoding: SubtitleEncoding = _state.value.subtitleStyle.encoding
-    ) = withContext(dispatchers.io) {
-        val bytes = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull() ?: return@withContext
-
-        val parsed = SubtitleParserEngine.parse(bytes, filename = label, encoding = encoding)
+    ) {
+        val (_, parsed) = sidecarHelper.parseExternalSubtitle(uri, label, encoding) ?: return
         val secId = "ext2_${uri.toString().hashCode()}"
         withContext(dispatchers.main) {
             _state.update { current ->
@@ -1512,156 +1574,56 @@ class PlaybackController @Inject constructor(
     }
 
     private fun refreshTracks(tracks: Tracks) {
-        val audioList = ArrayList<AudioTrackInfo>()
-        val embeddedSubs = ArrayList<SubtitleTrackInfo>()
-        var detectedFrameRate = _state.value.videoFrameRate
-        var detectedVideoCodec = _state.value.videoCodecName
-        var detectedVideoBitrateKbps = _state.value.videoBitrateKbps
-        var detectedAudioCodec = _state.value.audioCodecName
-        var detectedAudioChannels = _state.value.audioChannelCount
-        var detectedAudioSampleRate = _state.value.audioSampleRateHz
-        val existingDelays = _state.value.audioDelayByTrackMs
-
-        tracks.groups.forEachIndexed { groupIdx, group ->
-            for (trackIdx in 0 until group.length) {
-                val format = group.getTrackFormat(trackIdx)
-                val selected = group.isTrackSelected(trackIdx)
-                when (group.type) {
-                    C.TRACK_TYPE_VIDEO -> {
-                        if (selected || detectedVideoCodec.isEmpty()) {
-                            if (format.frameRate > 0f) detectedFrameRate = format.frameRate
-                            val mime = format.sampleMimeType?.substringAfter('/')?.uppercase().orEmpty()
-                            detectedVideoCodec = format.codecs?.takeIf { it.isNotBlank() }?.let { "$mime ($it)" } ?: mime
-                            if (format.bitrate > 0) detectedVideoBitrateKbps = format.bitrate / 1000
-                        }
-                    }
-
-                    C.TRACK_TYPE_AUDIO -> {
-                        val id = format.id ?: "audio_${groupIdx}_$trackIdx"
-                        val lang = format.language?.uppercase() ?: "UND"
-                        val label = format.label ?: "$lang (${format.channelCount}ch ${format.sampleMimeType?.substringAfter('/') ?: ""})"
-                        if (selected || detectedAudioCodec.isEmpty()) {
-                            detectedAudioCodec = format.sampleMimeType?.substringAfter('/')?.uppercase() ?: "AUDIO"
-                            if (format.channelCount > 0) detectedAudioChannels = format.channelCount
-                            if (format.sampleRate > 0) detectedAudioSampleRate = format.sampleRate
-                        }
-                        audioList.add(
-                            AudioTrackInfo(
-                                id = id,
-                                groupIndex = groupIdx,
-                                trackIndex = trackIdx,
-                                label = label.trim(),
-                                language = lang,
-                                codec = format.sampleMimeType ?: "audio",
-                                channelCount = format.channelCount.coerceAtLeast(1),
-                                sampleRate = format.sampleRate.coerceAtLeast(0),
-                                isSelected = selected,
-                                delayMs = existingDelays[id] ?: 0L
-                            )
-                        )
-                    }
-
-                    C.TRACK_TYPE_TEXT -> {
-                        val id = format.id ?: "sub_${groupIdx}_$trackIdx"
-                        val lang = format.language?.uppercase() ?: "UND"
-                        val label = format.label ?: "Embedded $lang #${embeddedSubs.size + 1}"
-                        embeddedSubs.add(
-                            SubtitleTrackInfo(
-                                id = id,
-                                groupIndex = groupIdx,
-                                trackIndex = trackIdx,
-                                label = label,
-                                language = lang,
-                                format = format.sampleMimeType?.substringAfter('/') ?: "text",
-                                isExternal = false,
-                                isSelected = selected && _state.value.externalSubtitles == null
-                            )
-                        )
-                    }
-                }
-            }
-        }
-
+        val parsed = sidecarHelper.parseTracks(tracks, _state.value)
         val existingExternal = _state.value.subtitleTracks.filter { it.isExternal }
-        val selectedAudio = audioList.firstOrNull { it.isSelected }?.id ?: audioList.firstOrNull()?.id
-        val selectedAudioDelay = selectedAudio?.let { existingDelays[it] } ?: 0L
+        val selectedAudioDelay = parsed.selectedAudioTrackId?.let { _state.value.audioDelayByTrackMs[it] } ?: 0L
         audioDelayProcessor.setDelayMs(selectedAudioDelay)
 
         _state.update { current ->
             current.copy(
-                audioTracks = audioList,
-                selectedAudioTrackId = selectedAudio,
-                subtitleTracks = embeddedSubs + existingExternal,
-                videoFrameRate = detectedFrameRate,
-                videoCodecName = detectedVideoCodec,
-                videoBitrateKbps = detectedVideoBitrateKbps,
-                audioCodecName = detectedAudioCodec,
-                audioChannelCount = detectedAudioChannels,
-                audioSampleRateHz = detectedAudioSampleRate
+                audioTracks = parsed.audioTracks,
+                selectedAudioTrackId = parsed.selectedAudioTrackId,
+                subtitleTracks = parsed.embeddedSubtitles + existingExternal,
+                videoFrameRate = parsed.videoFrameRate,
+                videoCodecName = parsed.videoCodecName,
+                videoBitrateKbps = parsed.videoBitrateKbps,
+                audioCodecName = parsed.audioCodecName,
+                audioChannelCount = parsed.audioChannelCount,
+                audioSampleRateHz = parsed.audioSampleRateHz
             )
         }
     }
 
     private suspend fun loadPreferencesAndSidecarsFor(item: MediaItem) {
-        val prefs = repository.getTrackPreferences(item.id)
-        val bookmarks = repository.getBookmarksForMedia(item.id)
-        val adjacentSubs = repository.findAdjacentSubtitles(item)
-        val externalTracks = adjacentSubs.map { (name, uri) ->
-            SubtitleTrackInfo(
-                id = "ext_${uri.toString().hashCode()}",
-                groupIndex = -1,
-                trackIndex = -1,
-                label = name,
-                language = "EXT",
-                format = name.substringAfterLast('.', "SRT").uppercase(),
-                isExternal = true,
-                externalUri = uri.toString(),
-                isSelected = false
-            )
-        }
-        val lyricsDoc = if (item.mediaType == MediaType.AUDIO) {
-            metadataExtractor.loadLyricsForMedia(item)
-        } else null
-
-        val chapters = withContext(dispatchers.io) {
-            ChapterParserEngine.parseFromUri(context, item.uri, item.durationMs)
-        }
-        val skipRule = if (item.mediaType == MediaType.VIDEO) {
-            repository.getSeriesSkipRule(SeriesGrouper.folderRuleKeyFor(item))
-        } else null
-
-        val upNext = if (item.mediaType == MediaType.VIDEO) {
-            val curState = _state.value
-            curState.queue.getOrNull(curState.currentIndex + 1)
-                ?: runCatching {
-                    val allVideos = repository.observeVideos(includeHidden = false).first()
-                    SeriesGrouper.findNextEpisode(item, allVideos)
-                }.getOrNull()
-        } else null
-
-        val autoAudiobook = audiobookAutoModeSetting && QueueMath.isAudiobookCandidate(item)
+        val curState = _state.value
+        val bundle = sidecarHelper.loadSidecarsFor(
+            item = item,
+            queue = curState.queue,
+            currentIndex = curState.currentIndex,
+            audiobookAutoModeSetting = audiobookAutoModeSetting
+        )
 
         _state.update { current ->
             val embeddedOnly = current.subtitleTracks.filterNot { it.isExternal }
             current.copy(
-                subtitleTracks = embeddedOnly + externalTracks,
-                lyrics = lyricsDoc,
-                bookmarks = bookmarks,
-                chapters = chapters,
-                activeSeriesSkipRule = skipRule,
-                upNextCandidate = upNext,
-                isAudiobookMode = autoAudiobook,
-                subtitleDelayMs = prefs.subtitleDelayMs,
-                audioDelayByTrackMs = prefs.audioDelayByTrackMs
+                subtitleTracks = embeddedOnly + bundle.externalSubTracks,
+                lyrics = bundle.lyrics,
+                bookmarks = bundle.bookmarks,
+                chapters = bundle.chapters,
+                activeSeriesSkipRule = bundle.skipRule,
+                upNextCandidate = bundle.upNextCandidate,
+                isAudiobookMode = bundle.isAudiobookMode,
+                subtitleDelayMs = bundle.prefs.subtitleDelayMs,
+                audioDelayByTrackMs = bundle.prefs.audioDelayByTrackMs
             )
         }
 
-        val savedExtUri = prefs.externalSubtitleUri
+        val savedExtUri = bundle.prefs.externalSubtitleUri
         if (savedExtUri != null) {
-            loadExternalSubtitle(Uri.parse(savedExtUri), encoding = prefs.subtitleEncoding)
-        } else if (externalTracks.isNotEmpty() && item.mediaType == MediaType.VIDEO) {
-            externalTracks.first().externalUri?.let { firstUri ->
-                loadExternalSubtitle(Uri.parse(firstUri), label = externalTracks.first().label)
+            loadExternalSubtitle(Uri.parse(savedExtUri), encoding = bundle.prefs.subtitleEncoding)
+        } else if (bundle.externalSubTracks.isNotEmpty() && item.mediaType == MediaType.VIDEO) {
+            bundle.externalSubTracks.first().externalUri?.let { firstUri ->
+                loadExternalSubtitle(Uri.parse(firstUri), label = bundle.externalSubTracks.first().label)
             }
         }
         applyReplayGainForCurrentItem()
@@ -1800,34 +1762,25 @@ class PlaybackController @Inject constructor(
             .setAcceptsDelayedFocusGain(true)
             .build()
         focusRequest = req
-        runCatching { manager.requestAudioFocus(req) }
+        try {
+            manager.requestAudioFocus(req)
+        } catch (err: Throwable) {
+            AppDiagnosticsLog.record("AudioFocus", "Audio focus request failed", err)
+        }
     }
 
-    private fun toMedia3Item(item: MediaItem): Media3MediaItem {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(item.title)
-            .setArtist(item.artist)
-            .setAlbumTitle(item.album)
-            .setGenre(item.genre)
-            .setTrackNumber(item.trackNumber.takeIf { it > 0 })
-            .setRecordingYear(item.year.takeIf { it > 0 })
-            .setArtworkUri(item.artworkUri?.let { runCatching { Uri.parse(it) }.getOrNull() })
-            .setIsBrowsable(false)
-            .setIsPlayable(true)
-            .build()
-
-        return Media3MediaItem.Builder()
-            .setMediaId(item.id)
-            .setUri(Uri.parse(item.uri))
-            .setMimeType(item.mimeType.takeIf { it.isNotBlank() })
-            .setMediaMetadata(metadata)
-            .build()
-    }
+    private fun toMedia3Item(item: MediaItem): Media3MediaItem = sidecarHelper.toMedia3Item(item)
 
     fun release() {
         stopTicker()
         dspAudioProcessor.setSpectrumEnabled(false)
-        focusRequest?.let { req -> runCatching { audioManager?.abandonAudioFocusRequest(req) } }
+        focusRequest?.let { req ->
+            try {
+                audioManager?.abandonAudioFocusRequest(req)
+            } catch (err: Throwable) {
+                AppDiagnosticsLog.record("AudioFocus", "Audio focus abandon failed on release", err)
+            }
+        }
         platformAudioEffects.release()
         exoPlayer?.removeListener(playerListener)
         exoPlayer?.release()

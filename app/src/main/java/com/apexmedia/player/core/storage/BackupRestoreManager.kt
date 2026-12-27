@@ -85,13 +85,15 @@ data class ApexBackupPayload(
 
 data class BackupOperationReport(
     val success: Boolean,
-    val summary: String
+    val summary: String,
+    val requiresPassphrase: Boolean = false
 )
 
 /**
  * Full offline JSON backup & restore manager via Android SAF (`CreateDocument` / `OpenDocument`).
- * Zero cloud telemetry; preserves playlists, EQ/device DSP profiles, bookmarks, skip rules,
- * saved streams, network shares, track preferences, and app settings.
+ * Zero cloud telemetry; supports optional AES-256-GCM passphrase encryption and preserves
+ * playlists, EQ/device DSP profiles, bookmarks, skip rules, saved streams, network shares,
+ * track preferences, and app settings (never exports Vault PIN secret hash).
  */
 @Singleton
 class BackupRestoreManager @Inject constructor(
@@ -108,7 +110,7 @@ class BackupRestoreManager @Inject constructor(
 ) {
 
     suspend fun buildBackupPayload(): ApexBackupPayload = withContext(dispatchers.io) {
-        val currentSettings = settingsRepository.settings.first().copy(vaultPinHash = null) // Never export vault secret hash in plaintext JSON
+        val currentSettings = settingsRepository.settings.first().copy(vaultPinHash = null)
         val playlists = playlistDao.getAllPlaylistsSync().map { pl ->
             val trackIds = playlistDao.getTracksForPlaylistSync(pl.id).map { it.id }
             BackupPlaylistEntry(name = pl.name, createdAtMs = pl.createdAtMs, mediaIds = trackIds)
@@ -152,30 +154,58 @@ class BackupRestoreManager @Inject constructor(
         )
     }
 
-    suspend fun exportToUri(uri: Uri): BackupOperationReport = withContext(dispatchers.io) {
-        runCatching {
+    suspend fun exportToUri(uri: Uri, passphrase: String? = null): BackupOperationReport = withContext(dispatchers.io) {
+        try {
             val payload = buildBackupPayload()
-            val encoded = serialize(payload)
+            val plain = serialize(payload)
+            val finalContent = if (!passphrase.isNullOrBlank()) {
+                com.apexmedia.player.core.security.BackupCrypto.encryptJson(plain, passphrase)
+            } else {
+                plain
+            }
             context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(encoded.toByteArray(Charsets.UTF_8))
+                out.write(finalContent.toByteArray(Charsets.UTF_8))
                 out.flush()
             } ?: return@withContext BackupOperationReport(false, "Unable to open destination file.")
+            val encLabel = if (!passphrase.isNullOrBlank()) " (AES-256-GCM encrypted)" else ""
             BackupOperationReport(
                 true,
                 "Backed up ${payload.playlists.size} playlists, ${payload.bookmarks.size} bookmarks, " +
-                    "${payload.deviceDspProfiles.size} DSP profiles, and all settings."
+                    "${payload.deviceDspProfiles.size} DSP profiles, and all settings$encLabel."
             )
-        }.getOrElse { err ->
+        } catch (err: Throwable) {
+            com.apexmedia.player.core.diagnostics.AppDiagnosticsLog.record("Backup", "Export failed", err, "ERROR")
             BackupOperationReport(false, "Backup failed: ${err.localizedMessage ?: "I/O error"}")
         }
     }
 
-    suspend fun restoreFromUri(uri: Uri): BackupOperationReport = withContext(dispatchers.io) {
-        runCatching {
+    suspend fun restoreFromUri(uri: Uri, passphrase: String? = null): BackupOperationReport = withContext(dispatchers.io) {
+        try {
             val raw = context.contentResolver.openInputStream(uri)?.use {
                 it.readBytes().toString(Charsets.UTF_8)
             } ?: return@withContext BackupOperationReport(false, "Unable to read backup file.")
-            val payload = deserialize(raw)
+
+            val decodedJson = if (com.apexmedia.player.core.security.BackupCrypto.isEncryptedBackup(raw)) {
+                if (passphrase.isNullOrBlank()) {
+                    return@withContext BackupOperationReport(
+                        success = false,
+                        summary = "Encrypted backup detected — enter passphrase to restore.",
+                        requiresPassphrase = true
+                    )
+                }
+                com.apexmedia.player.core.security.BackupCrypto.decryptJson(raw, passphrase)
+                    .getOrElse {
+                        return@withContext BackupOperationReport(
+                            success = false,
+                            summary = "Incorrect backup passphrase or corrupted encrypted file.",
+                            requiresPassphrase = true
+                        )
+                    }
+            } else {
+                raw
+            }
+
+            val payload = deserialize(decodedJson)
                 ?: return@withContext BackupOperationReport(false, "Invalid ApexMedia backup JSON.")
             applyPayload(payload)
             BackupOperationReport(
@@ -183,7 +213,8 @@ class BackupRestoreManager @Inject constructor(
                 "Restored ${payload.playlists.size} playlists, ${payload.bookmarks.size} bookmarks, " +
                     "${payload.seriesSkipRules.size} skip rules, and settings."
             )
-        }.getOrElse { err ->
+        } catch (err: Throwable) {
+            com.apexmedia.player.core.diagnostics.AppDiagnosticsLog.record("Backup", "Restore failed", err, "ERROR")
             BackupOperationReport(false, "Restore failed: ${err.localizedMessage ?: "Parse error"}")
         }
     }

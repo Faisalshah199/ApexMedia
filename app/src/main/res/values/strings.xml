@@ -1,10 +1,212 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Core App & System -->
     <string name="app_name">ApexMedia</string>
     <string name="notification_channel_name">Media Playback</string>
     <string name="notification_channel_description">Controls for active audio and video playback</string>
-    <string name="widget_name">ApexMedia Player</string>
+    <string name="action_stop">Stop</string>
+
+    <!-- Navigation Destinations -->
+    <string name="nav_videos">Videos</string>
+    <string name="nav_music">Music</string>
+    <string name="nav_folders">Folders</string>
+    <string name="nav_queue">Queue</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Common Actions -->
+    <string name="action_play">Play</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_next">Next</string>
+    <string name="action_previous">Previous</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_create">Create</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_share">Share</string>
+    <string name="action_unlock">Unlock</string>
+    <string name="action_approve">Approve</string>
+    <string name="action_reject">Reject</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_play_next">Play Next</string>
+    <string name="action_add_to_queue">Add to Queue</string>
+    <string name="action_add_to_playlist">Add to Playlist</string>
+    <string name="action_add_favorite">Add Favorite</string>
+    <string name="action_remove_favorite">Remove Favorite</string>
+    <string name="action_shuffle_all">Shuffle All</string>
+    <string name="action_rescan_library">Scan Media</string>
+    <string name="action_open_stream">Open Stream</string>
+    <string name="action_save_stream">Save Stream Bookmark</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_skip">Skip</string>
+    <string name="action_finish_setup">Get Started</string>
+
+    <!-- Back Behavior, Background Play & Quit Dialog -->
+    <string name="quit_dialog_title">Quit ApexMedia?</string>
+    <string name="quit_dialog_message">Stop playback, close media services, and exit ApexMedia cleanly.</string>
+    <string name="quit_dialog_transfer_warning">Active transfer will be stopped: %1$s</string>
+    <string name="quit_action_quit">Quit</string>
+    <string name="quit_action_keep_playing">Keep playing</string>
+
+    <string name="section_back_and_bg">Back Button &amp; Background Play</string>
+    <string name="setting_bg_play_title">Background Play &amp; PiP on Home</string>
+    <string name="setting_bg_play_subtitle">Off by default. When off, pressing Back exits playback cleanly with zero background service or PiP.</string>
+    <string name="setting_back_behavior_title">Player Back Button Behavior</string>
+    <string name="back_mode_smart">Smart Default</string>
+    <string name="back_mode_always_stop">Always Stop &amp; Exit</string>
+    <string name="back_mode_minimize">Minimize to Background</string>
+
+    <!-- App Language & RTL -->
+    <string name="section_language_accessibility">Language &amp; Accessibility</string>
+    <string name="setting_app_language_title">App Language</string>
+    <string name="lang_system">System Default</string>
+    <string name="lang_english">English</string>
+    <string name="lang_urdu">اردو (Urdu)</string>
+    <string name="lang_arabic">العربية (Arabic)</string>
+    <string name="setting_haptics_title">Haptic Feedback</string>
+    <string name="setting_haptics_subtitle">Subtle vibration on player controls and gesture locks.</string>
+    <string name="setting_large_controls_title">Large Player Controls</string>
+    <string name="setting_large_controls_subtitle">Enlarges play, pause, and skip buttons for easier touch access.</string>
+
+    <!-- First-Run Onboarding -->
+    <string name="onboarding_title_welcome">Welcome to ApexMedia</string>
+    <string name="onboarding_body_welcome" formatted="false">A lightweight, 100% offline-first video and Hi-Res music player with zero ads and zero tracking telemetry.</string>
+    <string name="onboarding_title_permissions">Private Media Access</string>
+    <string name="onboarding_body_permissions">ApexMedia only reads video and audio folders you authorize via Android Scoped Storage or SAF. Nothing ever leaves your device.</string>
+    <string name="onboarding_title_controls">Clean Back &amp; Battery Guard</string>
+    <string name="onboarding_body_controls">Pressing Back inside the player stops playback and saves your exact resume spot automatically. Enable Background Play anytime in Settings.</string>
+    <string name="onboarding_grant_permissions">Grant Media Access</string>
+
+    <!-- Library Screens -->
+    <string name="library_header_stats">%1$d Videos • %2$d Audio • Pro Offline</string>
+    <string name="music_studio_title">Music Studio</string>
+    <string name="music_header_stats">%1$d Tracks • Hi-Res &amp; Gapless DSP</string>
+    <string name="search_videos_placeholder">Instant search videos, series, folders…</string>
+    <string name="search_music_placeholder">Search songs, albums, artists, genres…</string>
+    <string name="filter_all">All</string>
+    <string name="filter_series">Series</string>
+    <string name="continue_watching">Continue Watching</string>
+    <string name="all_videos">All Videos</string>
+    <string name="empty_videos_title">No local videos indexed yet</string>
+    <string name="empty_videos_subtitle">Grant media permission, mount an SD/USB folder in Folders, or open a stream URL.</string>
+    <string name="empty_audio_title">No audio tracks found</string>
+    <string name="empty_audio_subtitle">Supports lossless FLAC, ALAC, WAV, plus Opus, OGG, AAC, and MP3 with 10-band EQ.</string>
+    <string name="empty_playlists_title">No playlists yet</string>
+    <string name="empty_playlists_subtitle">Create a playlist or save your active queue as a playlist.</string>
+    <string name="playlist_new_title">New Playlist</string>
+    <string name="playlist_name_label">Playlist Name</string>
+    <string name="playlist_add_track_title">Add \"%1$s\" to Playlist</string>
+    <string name="playlist_create_first_hint">Create a playlist first in the Playlists tab.</string>
+    <string name="stream_dialog_title">Network &amp; Saved Streams</string>
+    <string name="stream_offline_only_warning">Offline-Only Mode is active in Settings. Disable it to open HTTP/HLS/DASH/RTSP streams.</string>
+    <string name="stream_url_label">Stream URL (HLS / DASH / RTSP / HTTP)</string>
+    <string name="stream_title_optional">Stream Title (Optional)</string>
+    <string name="saved_streams_heading">Saved Streams</string>
+
+    <!-- File Browser, Vault & Wi-Fi Drop Security -->
+    <string name="browser_folders_title">Folders</string>
+    <string name="browser_vault_title">Private Vault</string>
+    <string name="browser_lan_title">LAN &amp; WebDAV Shares</string>
+    <string name="browser_wifi_title">Wi-Fi File Drop</string>
+    <string name="browser_mode_local">Local</string>
+    <string name="browser_mode_vault">Vault</string>
+    <string name="browser_mode_lan">LAN / NAS</string>
+    <string name="browser_mode_wifi">Wi-Fi Drop</string>
+    <string name="vault_lockout_message">Too many wrong PIN attempts. Try again in %1$ds.</string>
+    <string name="vault_auto_lock_title">Vault Auto-Lock Timer</string>
+    <string name="wifi_auto_stop_title">Wi-Fi Drop Auto-Stop Timer</string>
+    <string name="wifi_pairing_code_label">Pairing Code (Required on Upload)</string>
+    <string name="wifi_qr_caption">Scan QR or enter URL &amp; 6-digit code in browser</string>
+    <string name="wifi_auto_stop_remaining">Auto-stops in %1$s of inactivity</string>
+    <string name="wifi_pending_uploads_title">Pending Incoming Files (%1$d)</string>
+    <string name="wifi_pending_uploads_hint">Approve each file before saving to device storage.</string>
+    <string name="wifi_start_server">Start Secure Wi-Fi Drop Server</string>
+    <string name="wifi_stop_server">Stop Wi-Fi Drop Server</string>
+
+    <!-- Settings, Encrypted Backup, Diagnostics, Updater & Legal -->
+    <string name="settings_title">Settings &amp; Pro Studio</string>
+    <string name="section_security_privacy">Security, Vault &amp; Wi-Fi Drop</string>
+    <string name="section_backup_restore">Offline Backup &amp; Restore</string>
+    <string name="backup_encrypt_dialog_title">Export Backup</string>
+    <string name="backup_encrypt_hint">Optional passphrase enables AES-256-GCM encryption. Leave blank for plain JSON.</string>
+    <string name="backup_decrypt_dialog_title">Encrypted Backup Passphrase</string>
+    <string name="backup_passphrase_label">Passphrase</string>
+    <string name="backup_export_btn">Export Backup</string>
+    <string name="backup_restore_btn">Restore Backup</string>
+
+    <string name="section_storage_diagnostics">Cache &amp; Local Diagnostics</string>
+    <string name="thumbnail_cache_summary">Thumbnail Disk Cache: %1$s (%2$d files, max 32 MB / 400 files)</string>
+    <string name="action_clear_cache">Clear Thumbnail Cache</string>
+    <string name="action_view_diagnostics">View Local Log</string>
+    <string name="action_export_diagnostics">Export Crash Log</string>
+    <string name="diagnostics_dialog_title">Local Diagnostics (Zero Telemetry)</string>
+    <string name="diagnostics_empty">No warnings or crashes recorded in this session.</string>
+
+    <string name="section_updater">In-App Self-Updater (GitHub Releases)</string>
+    <string name="updater_channel_label">Update Channel</string>
+    <string name="updater_channel_stable">Stable</string>
+    <string name="updater_channel_beta">Beta / Pre-release</string>
+    <string name="updater_check_btn">Check for Updates</string>
+    <string name="updater_changelog_btn">Changelog &amp; Rollback</string>
+    <string name="updater_play_managed">Updates are managed safely by Google Play for this build flavor.</string>
+
+    <string name="section_about_legal">About, Licenses &amp; Privacy</string>
+    <string name="action_view_licenses">Open-Source Licenses &amp; GPLv3</string>
+    <string name="action_view_privacy">Privacy Policy</string>
+    <string name="licenses_dialog_title">Open-Source Licenses &amp; Source Offer</string>
+    <string name="licenses_dialog_body">ApexMedia bundles AndroidX Media3 (Apache 2.0), Jetpack Compose / Room / Hilt (Apache 2.0), and Jellyfin Media3 FFmpeg audio decoder (GPLv3).\n\nComplete corresponding source code is published publicly at:\nhttps://github.com/Faisalshah199/ApexMedia\n\nNo proprietary DRM or vendor blobs are included.</string>
+    <string name="privacy_dialog_title">Zero-Telemetry Privacy Policy</string>
+    <string name="privacy_dialog_body" formatted="false">ApexMedia is offline-first and collects zero personal data, zero analytics, zero ads, and zero crash uploads.\n\n• Media libraries, bookmarks, Vault PIN hashes (PBKDF2-HMAC-SHA256 with per-user salt), and crash logs remain 100% on your device.\n• Network connections occur strictly when you manually open a stream, browse a LAN share, start Wi-Fi Drop, or tap Check for Updates.\n• Local diagnostics and encrypted backups are exported only when you choose a destination via Android SAF.</string>
+
+    <!-- Accessibility / TalkBack Content Descriptions -->
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_search">Search</string>
+    <string name="cd_library_insights">Offline library insights</string>
+    <string name="cd_series_view">Toggle series grouped view</string>
+    <string name="cd_toggle_grid_list">Toggle grid or list layout</string>
+    <string name="cd_open_stream">Open or manage network streams</string>
+    <string name="cd_sort_videos">Sort videos</string>
+    <string name="cd_rescan_media">Rescan media library</string>
+    <string name="cd_more_options">More options</string>
+    <string name="cd_favorite">Toggle favorite</string>
+    <string name="cd_track_options">Track options</string>
+    <string name="cd_create_playlist">Create playlist</string>
+    <string name="cd_delete_playlist">Delete playlist</string>
+    <string name="cd_delete_stream">Delete saved stream</string>
+    <string name="cd_warning">Security warning</string>
+    <string name="cd_folder_icon">Folder</string>
+    <string name="cd_video_icon">Video file</string>
+    <string name="cd_audio_icon">Audio file</string>
+    <string name="cd_selected_icon">Selected item</string>
+    <string name="cd_vault_status">Private Vault lock status</string>
+    <string name="cd_lan_share">LAN share</string>
+    <string name="cd_wifi_drop">Wi-Fi File Drop</string>
+    <string name="cd_qr_code">Wi-Fi Drop pairing QR code</string>
+    <string name="cd_history_entry">History entry</string>
+    <string name="cd_album_art_placeholder">Audio artwork placeholder</string>
+
+    <!-- Quick Settings Tile -->
+    <string name="qs_tile_label">ApexMedia Play</string>
+
+    <!-- App Shortcuts -->
+    <string name="shortcut_resume_short">Resume</string>
+    <string name="shortcut_resume_long">Resume Last Media</string>
+    <string name="shortcut_music_short">Music</string>
+    <string name="shortcut_music_long">Open Music Studio</string>
+    <string name="shortcut_vault_short">Vault</string>
+    <string name="shortcut_vault_long">Open Private Vault</string>
+    <string name="shortcut_wifi_short">Wi-Fi Drop</string>
+    <string name="shortcut_wifi_long">Open Wi-Fi File Drop</string>
+
+    <!-- Home Screen Widgets -->
+    <string name="widget_name">ApexMedia Compact (4×1)</string>
+    <string name="widget_large_name">ApexMedia Studio (4×2)</string>
     <string name="widget_default_subtitle">Tap to open library</string>
+    <string name="widget_prev_desc">Previous</string>
     <string name="widget_play_pause_desc">Play or Pause</string>
     <string name="widget_next_desc">Next</string>
+    <string name="widget_stop_desc">Stop playback</string>
 </resources>

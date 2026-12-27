@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Core App & System -->
+    <string name="app_name">ApexMedia</string>
+    <string name="notification_channel_name">تشغيل الوسائط</string>
+    <string name="notification_channel_description">عناصر التحكم في تشغيل الصوت والفيديو النشط</string>
+    <string name="action_stop">إيقاف</string>
+
+    <!-- Navigation Destinations -->
+    <string name="nav_videos">الفيديو</string>
+    <string name="nav_music">الموسيقى</string>
+    <string name="nav_folders">المجلدات</string>
+    <string name="nav_queue">قائمة الانتظار</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <!-- Common Actions -->
+    <string name="action_play">تشغيل</string>
+    <string name="action_pause">إيقاف مؤقت</string>
+    <string name="action_resume">استئناف</string>
+    <string name="action_next">التالي</string>
+    <string name="action_previous">السابق</string>
+    <string name="action_close">إغلاق</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="action_save">حفظ</string>
+    <string name="action_create">إنشاء</string>
+    <string name="action_delete">حذف</string>
+    <string name="action_rename">إعادة تسمية</string>
+    <string name="action_share">مشاركة</string>
+    <string name="action_unlock">فتح القفل</string>
+    <string name="action_approve">موافقة</string>
+    <string name="action_reject">رفض</string>
+    <string name="action_clear">مسح</string>
+    <string name="action_reset">إعادة ضبط</string>
+    <string name="action_play_next">تشغيل التالي</string>
+    <string name="action_add_to_queue">إضافة إلى القائمة</string>
+    <string name="action_add_to_playlist">إضافة إلى قائمة التشغيل</string>
+    <string name="action_add_favorite">إضافة للمفضلة</string>
+    <string name="action_remove_favorite">إزالة من المفضلة</string>
+    <string name="action_shuffle_all">تشغيل عشوائي</string>
+    <string name="action_rescan_library">فحص الوسائط</string>
+    <string name="action_open_stream">فتح بث</string>
+    <string name="action_save_stream">حفظ رابط البث</string>
+    <string name="action_continue">متابعة</string>
+    <string name="action_skip">تخطي</string>
+    <string name="action_finish_setup">ابدأ الآن</string>
+
+    <!-- Back Behavior, Background Play & Quit Dialog -->
+    <string name="quit_dialog_title">إنهاء ApexMedia؟</string>
+    <string name="quit_dialog_message">إيقاف التشغيل وإغلاق خدمات الوسائط والخروج من التطبيق بالكامل.</string>
+    <string name="quit_dialog_transfer_warning">سيتم إيقاف النقل النشط: %1$s</string>
+    <string name="quit_action_quit">إنهاء</string>
+    <string name="quit_action_keep_playing">مواصلة التشغيل</string>
+
+    <string name="section_back_and_bg">زر الرجوع والتشغيل في الخلفية</string>
+    <string name="setting_bg_play_title">التشغيل في الخلفية ووضع PiP عند الصفحة الرئيسية</string>
+    <string name="setting_bg_play_subtitle">معطل افتراضياً. عند التعطيل، يوقف زر الرجوع التشغيل بالكامل دون خدمة خلفية.</string>
+    <string name="setting_back_behavior_title">سلوك زر الرجوع في المشغل</string>
+    <string name="back_mode_smart">الافتراضي الذكي</string>
+    <string name="back_mode_always_stop">إيقاف وخروج دائماً</string>
+    <string name="back_mode_minimize">تصغير إلى الخلفية</string>
+
+    <!-- App Language & RTL -->
+    <string name="section_language_accessibility">اللغة وإمكانية الوصول</string>
+    <string name="setting_app_language_title">لغة التطبيق</string>
+    <string name="lang_system">لغة النظام</string>
+    <string name="lang_english">English</string>
+    <string name="lang_urdu">اردو</string>
+    <string name="lang_arabic">العربية</string>
+    <string name="setting_haptics_title">الاهتزاز اللمسي</string>
+    <string name="setting_haptics_subtitle">اهتزاز خفيف عند استخدام أزرار المشغل وقفل الشاشة.</string>
+    <string name="setting_large_controls_title">أزرار تحكم كبيرة</string>
+    <string name="setting_large_controls_subtitle">تكبير أزرار التشغيل والإيقاف والتخطي لسهولة اللمس.</string>
+
+    <!-- First-Run Onboarding -->
+    <string name="onboarding_title_welcome">مرحباً بك في ApexMedia</string>
+    <string name="onboarding_body_welcome">مشغل فيديو وموسيقى عالي الدقة وخفيف يعمل دون إنترنت بالكامل بلا إعلانات أو تتبع.</string>
+    <string name="onboarding_title_permissions">وصول آمن للوسائط</string>
+    <string name="onboarding_body_permissions">يقرأ ApexMedia فقط المجلدات التي تسمح بها عبر نظام التخزين الآمن. لا تغادر بياناتك جهازك أبداً.</string>
+    <string name="onboarding_title_controls">تحكم نظيف بالرجوع وحماية البطارية</string>
+    <string name="onboarding_body_controls">الضغط على زر الرجوع يوقف التشغيل ويحفظ موضع الاستئناف تلقائياً. يمكنك تفعيل التشغيل في الخلفية من الإعدادات.</string>
+    <string name="onboarding_grant_permissions">منح إذن الوسائط</string>
+
+    <!-- Library Screens -->
+    <string name="library_header_stats">%1$d فيديو • %2$d صوت • دون إنترنت</string>
+    <string name="music_studio_title">استوديو الموسيقى</string>
+    <string name="music_header_stats">%1$d مقاطع • صوت عالي الدقة ومعادل DSP</string>
+    <string name="search_videos_placeholder">ابحث عن الفيديوهات والمسلسلات والمجلدات…</string>
+    <string name="search_music_placeholder">ابحث عن الأغاني والألبومات والفنانين…</string>
+    <string name="filter_all">الكل</string>
+    <string name="filter_series">المسلسلات</string>
+    <string name="continue_watching">متابعة المشاهدة</string>
+    <string name="all_videos">جميع الفيديوهات</string>
+    <string name="empty_videos_title">لم يتم فهرسة فيديوهات محلية بعد</string>
+    <string name="empty_videos_subtitle">امنح إذن الوسائط أو أضف مجلد SD/USB من المجلدات أو افتح رابط بث.</string>
+    <string name="empty_audio_title">لم يتم العثور على ملفات صوتية</string>
+    <string name="empty_audio_subtitle">يدعم FLAC و ALAC و WAV و Opus و OGG و AAC و MP3 مع معادل صوتي من 10 نطاقات.</string>
+    <string name="empty_playlists_title">لا توجد قوائم تشغيل بعد</string>
+    <string name="empty_playlists_subtitle">أنشئ قائمة تشغيل جديدة أو احفظ قائمة الانتظار الحالية.</string>
+    <string name="playlist_new_title">قائمة تشغيل جديدة</string>
+    <string name="playlist_name_label">اسم قائمة التشغيل</string>
+    <string name="playlist_add_track_title">إضافة \"%1$s\" إلى قائمة التشغيل</string>
+    <string name="playlist_create_first_hint">أنشئ قائمة تشغيل أولاً في علامة تبويب قوائم التشغيل.</string>
+    <string name="stream_dialog_title">البث الشبكي والروابط المحفوظة</string>
+    <string name="stream_offline_only_warning">الوضع غير المتصل مفعل في الإعدادات. قم بتعطيله لفتح روابط البث.</string>
+    <string name="stream_url_label">رابط البث (HLS / DASH / RTSP / HTTP)</string>
+    <string name="stream_title_optional">عنوان البث (اختياري)</string>
+    <string name="saved_streams_heading">الروابط المحفوظة</string>
+
+    <!-- File Browser, Vault & Wi-Fi Drop Security -->
+    <string name="browser_folders_title">المجلدات</string>
+    <string name="browser_vault_title">الخزنة الخاصة</string>
+    <string name="browser_lan_title">مشاركات LAN و WebDAV</string>
+    <string name="browser_wifi_title">نقل الملفات عبر Wi-Fi</string>
+    <string name="browser_mode_local">محلي</string>
+    <string name="browser_mode_vault">الخزنة</string>
+    <string name="browser_mode_lan">LAN / NAS</string>
+    <string name="browser_mode_wifi">نقل Wi-Fi</string>
+    <string name="vault_lockout_message">محاولات PIN خاطئة كثيرة. حاول مجدداً بعد %1$d ثانية.</string>
+    <string name="vault_auto_lock_title">مؤقت القفل التلقائي للخزنة</string>
+    <string name="wifi_auto_stop_title">مؤقت الإيقاف التلقائي لنقل Wi-Fi</string>
+    <string name="wifi_pairing_code_label">رمز الاقتران (مطلوب للرفع)</string>
+    <string name="wifi_qr_caption">امسح رمز QR أو أدخل الرابط والرمز المكون من 6 أرقام</string>
+    <string name="wifi_auto_stop_remaining">إيقاف تلقائي بعد %1$s من عدم النشاط</string>
+    <string name="wifi_pending_uploads_title">ملفات واردة بانتظار الموافقة (%1$d)</string>
+    <string name="wifi_pending_uploads_hint">وافق على كل ملف قبل حفظه في التخزين.</string>
+    <string name="wifi_start_server">تشغيل خادم Wi-Fi الآمن</string>
+    <string name="wifi_stop_server">إيقاف خادم Wi-Fi</string>
+
+    <!-- Settings, Encrypted Backup, Diagnostics, Updater & Legal -->
+    <string name="settings_title">الإعدادات واستوديو برو</string>
+    <string name="section_security_privacy">الأمان والخزنة ونقل Wi-Fi</string>
+    <string name="section_backup_restore">النسخ الاحتياطي والاستعادة دون إنترنت</string>
+    <string name="backup_encrypt_dialog_title">تصدير النسخة الاحتياطية</string>
+    <string name="backup_encrypt_hint">كلمة مرور اختيارية لتشفير AES-256-GCM. اتركها فارغة لملف JSON عادي.</string>
+    <string name="backup_decrypt_dialog_title">كلمة مرور النسخة المشفرة</string>
+    <string name="backup_passphrase_label">كلمة المرور</string>
+    <string name="backup_export_btn">تصدير النسخة</string>
+    <string name="backup_restore_btn">استعادة النسخة</string>
+
+    <string name="section_storage_diagnostics">الذاكرة المؤقتة والتشخيص المحلي</string>
+    <string name="thumbnail_cache_summary">ذاكرة الصور المصغرة: %1$s (%2$d ملف، الحد الأقصى 32 MB / 400 ملف)</string>
+    <string name="action_clear_cache">مسح ذاكرة الصور المصغرة</string>
+    <string name="action_view_diagnostics">عرض السجل المحلي</string>
+    <string name="action_export_diagnostics">تصدير سجل الأعطال</string>
+    <string name="diagnostics_dialog_title">التشخيص المحلي (صفر تتبع)</string>
+    <string name="diagnostics_empty">لا توجد تحذيرات أو أعطال مسجلة في هذه الجلسة.</string>
+
+    <string name="section_updater">التحديث داخل التطبيق (GitHub Releases)</string>
+    <string name="updater_channel_label">قناة التحديث</string>
+    <string name="updater_channel_stable">مستقر (Stable)</string>
+    <string name="updater_channel_beta">تجريبي (Beta)</string>
+    <string name="updater_check_btn">التحقق من التحديثات</string>
+    <string name="updater_changelog_btn">سجل التغييرات والتراجع</string>
+    <string name="updater_play_managed">تُدار تحديثات هذا الإصدار عبر متجر Google Play.</string>
+
+    <string name="section_about_legal">حول التطبيق والتراخيص والخصوصية</string>
+    <string name="action_view_licenses">تراخيص المصدر المفتوح و GPLv3</string>
+    <string name="action_view_privacy">سياسة الخصوصية</string>
+    <string name="licenses_dialog_title">تراخيص المصدر المفتوح وعرض الكود المصدري</string>
+    <string name="licenses_dialog_body">يستخدم ApexMedia مكتبات AndroidX Media3 (Apache 2.0) و Jetpack Compose / Room / Hilt (Apache 2.0) ومفكك FFmpeg من Jellyfin (GPLv3).\n\nالكود المصدري الكامل متاح علناً على:\nhttps://github.com/Faisalshah199/ApexMedia</string>
+    <string name="privacy_dialog_title">سياسة الخصوصية بدون تتبع</string>
+    <string name="privacy_dialog_body" formatted="false">يعمل ApexMedia دون إنترنت ولا يجمع أي بيانات شخصية أو تحليلات أو إعلانات أو تقارير أعطال تلقائية.\n\n• تبقى المكتبة والعلامات المرجعية ورمز الخزنة والسجلات محلية 100% على جهازك.\n• لا يحدث أي اتصال شبكي إلا بطلب صريح منك.</string>
+
+    <!-- Accessibility / TalkBack Content Descriptions -->
+    <string name="cd_back">رجوع</string>
+    <string name="cd_search">بحث</string>
+    <string name="cd_library_insights">إحصائيات المكتبة المحلية</string>
+    <string name="cd_series_view">تبديل عرض المسلسلات</string>
+    <string name="cd_toggle_grid_list">تبديل العرض الشبكي أو القائمة</string>
+    <string name="cd_open_stream">فتح روابط البث</string>
+    <string name="cd_sort_videos">ترتيب الفيديوهات</string>
+    <string name="cd_rescan_media">إعادة فحص الوسائط</string>
+    <string name="cd_more_options">خيارات إضافية</string>
+    <string name="cd_favorite">تبديل المفضلة</string>
+    <string name="cd_track_options">خيارات المقطع</string>
+    <string name="cd_create_playlist">إنشاء قائمة تشغيل</string>
+    <string name="cd_delete_playlist">حذف قائمة التشغيل</string>
+    <string name="cd_delete_stream">حذف البث المحفوظ</string>
+    <string name="cd_warning">تحذير أمني</string>
+    <string name="cd_folder_icon">مجلد</string>
+    <string name="cd_video_icon">ملف فيديو</string>
+    <string name="cd_audio_icon">ملف صوتي</string>
+    <string name="cd_selected_icon">عنصر محدد</string>
+    <string name="cd_vault_status">حالة قفل الخزنة</string>
+    <string name="cd_lan_share">مشاركة شبكة محلية</string>
+    <string name="cd_wifi_drop">نقل ملفات عبر Wi-Fi</string>
+    <string name="cd_qr_code">رمز QR لنقل Wi-Fi</string>
+    <string name="cd_history_entry">عنصر السجل</string>
+    <string name="cd_album_art_placeholder">غلاف الألبوم</string>
+
+    <!-- Quick Settings Tile -->
+    <string name="qs_tile_label">تشغيل ApexMedia</string>
+
+    <!-- App Shortcuts -->
+    <string name="shortcut_resume_short">استئناف</string>
+    <string name="shortcut_resume_long">استئناف آخر تشغيل</string>
+    <string name="shortcut_music_short">الموسيقى</string>
+    <string name="shortcut_music_long">فتح استوديو الموسيقى</string>
+    <string name="shortcut_vault_short">الخزنة</string>
+    <string name="shortcut_vault_long">فتح الخزنة الخاصة</string>
+    <string name="shortcut_wifi_short">نقل Wi-Fi</string>
+    <string name="shortcut_wifi_long">فتح نقل الملفات عبر Wi-Fi</string>
+
+    <!-- Home Screen Widgets -->
+    <string name="widget_name">ApexMedia مدمج (4×1)</string>
+    <string name="widget_large_name">ApexMedia استوديو (4×2)</string>
+    <string name="widget_default_subtitle">اضغط لفتح المكتبة</string>
+    <string name="widget_prev_desc">السابق</string>
+    <string name="widget_play_pause_desc">تشغيل أو إيقاف مؤقت</string>
+    <string name="widget_next_desc">التالي</string>
+    <string name="widget_stop_desc">إيقاف التشغيل</string>
+</resources>
