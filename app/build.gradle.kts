@@ -39,8 +39,8 @@ android {
         applicationId = "com.apexmedia.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20100
-        versionName = "2.1.0"
+        versionCode = 20200
+        versionName = "2.2.0"
         buildConfigField(
             "String",
             "GITHUB_UPDATE_REPO",
@@ -51,6 +51,12 @@ android {
         resourceConfigurations += listOf("en", "ur", "ar")
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    bundle {
+        language {
+            enableSplit = false
         }
     }
 

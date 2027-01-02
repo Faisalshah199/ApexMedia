@@ -1,0 +1,3 @@
+- New 3-step Back flow: 1st Back minimizes playing media, 2nd Back stops playback completely, 3rd Back asks for Exit confirmation (pressing Back on the confirmation box also exits cleanly, tapping Stay keeps the app open)
+- Redesigned phone library header fixing title wrapping on narrow screens, with sleek brand badge, clearable search bar, and labeled Quick Tool pills (Grid/List, Series, Stream, Stats)
+- Silky UI smoothness: Frame-0 synchronous RAM thumbnail cache with fade-in, smooth Crossfade tab switching, animated Mini-Player with 1-tap close, magnetic edge-snapping floating video window, and immersive fullscreen video system bars

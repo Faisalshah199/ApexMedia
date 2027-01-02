@@ -83,7 +83,14 @@ fun QueueAndHistoryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(if (showHistory) "History" else "Play Queue", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = if (showHistory) "History" else "Play Queue",
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             Row {
                 if (!showHistory) {
                     IconButton(onClick = onToggleShuffle) {

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -102,12 +103,20 @@ fun MusicLibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(stringResource(R.string.music_studio_title), style = MaterialTheme.typography.headlineMedium)
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = stringResource(R.string.music_studio_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     text = stringResource(R.string.music_header_stats, uiState.songs.size),
                     style = MaterialTheme.typography.labelMedium,
-                    color = VioletAccent
+                    color = VioletAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -133,8 +142,21 @@ fun MusicLibraryScreen(
         OutlinedTextField(
             value = uiState.searchQuery,
             onValueChange = onSearchChanged,
-            placeholder = { Text(stringResource(R.string.search_music_placeholder)) },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.search_music_placeholder),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search)) },
+            trailingIcon = {
+                if (uiState.searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchChanged("") }) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_clear))
+                    }
+                }
+            },
             shape = RoundedCornerShape(16.dp),
             singleLine = true,
             modifier = Modifier

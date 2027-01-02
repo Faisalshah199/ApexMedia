@@ -46,18 +46,20 @@
 
     <!-- Back Behavior, Background Play & Quit Dialog -->
     <string name="quit_dialog_title">ApexMedia بند کریں؟</string>
-    <string name="quit_dialog_message">پلے بیک روکیں، میڈیا سروسز بند کریں اور ایپ سے صاف طور پر باہر نکلیں۔</string>
+    <string name="quit_dialog_message">کیا آپ واقعی باہر نکلنا چاہتے ہیں؟ باہر نکلنے کے لیے ہاں دبائیں یا دوبارہ بیک بٹن دبائیں۔</string>
     <string name="quit_dialog_transfer_warning">جاری ٹرانسفر رک جائے گا: %1$s</string>
-    <string name="quit_action_quit">بند کریں</string>
+    <string name="quit_action_quit">ہاں، بند کریں</string>
+    <string name="quit_action_stay">رہیں</string>
     <string name="quit_action_keep_playing">چلتے رہنے دیں</string>
+    <string name="toast_playback_stopped_back_exit">میڈیا بند ہو گیا — باہر نکلنے کے لیے دوبارہ بیک دبائیں</string>
 
     <string name="section_back_and_bg">بیک بٹن اور بیک گراؤنڈ پلے</string>
     <string name="setting_bg_play_title">بیک گراؤنڈ پلے اور ہوم پر PiP</string>
-    <string name="setting_bg_play_subtitle">بطور ڈیفالٹ بند ہے۔ بند ہونے پر بیک دبانے سے پلے بیک مکمل رک جاتا ہے۔</string>
+    <string name="setting_bg_play_subtitle">بطور ڈیفالٹ بند ہے۔ یہ طے کرتا ہے کہ ہوم دبانے پر آڈیو یا PiP چلتا رہے یا نہیں۔</string>
     <string name="setting_back_behavior_title">پلیئر بیک بٹن کا رویہ</string>
-    <string name="back_mode_smart">اسمارٹ ڈیفالٹ</string>
-    <string name="back_mode_always_stop">ہمیشہ روکیں اور نکلیں</string>
-    <string name="back_mode_minimize">بیک گراؤنڈ میں کم کریں</string>
+    <string name="back_mode_smart">چھوٹا کریں ← بند کریں ← نکلیں (ڈیفالٹ)</string>
+    <string name="back_mode_always_stop">ہمیشہ فوراً بند کریں</string>
+    <string name="back_mode_minimize">ہمیشہ چھوٹا کریں</string>
 
     <!-- App Language & RTL -->
     <string name="section_language_accessibility">زبان اور رسائی</string>

@@ -274,6 +274,7 @@ class MainActivity : ComponentActivity() {
 
                     LaunchedEffect(activeOverlayState.value) {
                         playbackController.setVisualizerVisible(activeOverlayState.value == FullScreenOverlay.AUDIO_PLAYER)
+                        applyImmersiveVideoSystemBars(activeOverlayState.value == FullScreenOverlay.VIDEO_PLAYER)
                     }
 
                     LaunchedEffect(playbackState.orientationMode, activeOverlayState.value) {
@@ -885,6 +886,17 @@ class MainActivity : ComponentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         pipReceiverRegistered = true
+    }
+
+    private fun applyImmersiveVideoSystemBars(immersive: Boolean) {
+        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        if (immersive) {
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun applyOrientationLock(mode: OrientationMode) {

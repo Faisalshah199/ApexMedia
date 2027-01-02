@@ -12,6 +12,7 @@ import com.apexmedia.player.core.security.VaultLockoutStatus
 import com.apexmedia.player.engine.network.CleartextHttpPolicy
 import com.apexmedia.player.engine.network.WifiDropServer
 import com.apexmedia.player.engine.playback.BackAndQuitPolicy
+import com.apexmedia.player.engine.playback.MainScreenBackAction
 import com.apexmedia.player.engine.playback.MediaMetadataExtractor
 import com.apexmedia.player.engine.playback.PlayerBackAction
 import com.apexmedia.player.engine.updater.GitHubSelfUpdater
@@ -45,41 +46,85 @@ class BackAndSecurityV21Test {
     }
 
     @Test
-    fun backAndQuitPolicy_exhaustiveMatrixEnforcesBackgroundPlayOptInAndTransferWarnings() {
-        // Smart default: BG Play OFF + Normal -> STOP_AND_EXIT_TO_LIBRARY
+    fun backAndQuitPolicy_exhaustiveMatrixEnforces3StepBackFlowAndTransferWarnings() {
+        // Tap 1 in player while playing (SMART_DEFAULT) -> MINIMIZE_PLAYER
         assertEquals(
-            PlayerBackAction.STOP_AND_EXIT_TO_LIBRARY,
+            PlayerBackAction.MINIMIZE_PLAYER,
             BackAndQuitPolicy.resolvePlayerBackAction(
                 BackBehaviorMode.SMART_DEFAULT,
+                isPlaying = true,
                 backgroundPlayEnabled = false,
                 playbackMode = PlaybackMode.NORMAL
             )
         )
-        // Smart default: BG Play ON -> KEEP_PLAYING_IN_BACKGROUND
+        // Tap 1 in player while paused (SMART_DEFAULT) -> STOP_AND_EXIT_TO_LIBRARY
         assertEquals(
-            PlayerBackAction.KEEP_PLAYING_IN_BACKGROUND,
+            PlayerBackAction.STOP_AND_EXIT_TO_LIBRARY,
             BackAndQuitPolicy.resolvePlayerBackAction(
                 BackBehaviorMode.SMART_DEFAULT,
-                backgroundPlayEnabled = true,
+                isPlaying = false,
+                backgroundPlayEnabled = false,
                 playbackMode = PlaybackMode.NORMAL
             )
         )
-        // Always Stop overrides BG Play ON
+        // Always Stop overrides even while playing
         assertEquals(
             PlayerBackAction.STOP_AND_EXIT_TO_LIBRARY,
             BackAndQuitPolicy.resolvePlayerBackAction(
                 BackBehaviorMode.ALWAYS_STOP,
+                isPlaying = true,
                 backgroundPlayEnabled = true,
                 playbackMode = PlaybackMode.BACKGROUND_AUDIO
             )
         )
-        // Minimize to BG always keeps playing
+        // Minimize mode always minimizes
         assertEquals(
-            PlayerBackAction.KEEP_PLAYING_IN_BACKGROUND,
+            PlayerBackAction.MINIMIZE_PLAYER,
             BackAndQuitPolicy.resolvePlayerBackAction(
                 BackBehaviorMode.MINIMIZE_TO_BG,
+                isPlaying = false,
                 backgroundPlayEnabled = false,
                 playbackMode = PlaybackMode.NORMAL
+            )
+        )
+
+        // Tap 2 on main screen while media is playing or minimized -> STOP_MEDIA_COMPLETELY
+        assertEquals(
+            MainScreenBackAction.STOP_MEDIA_COMPLETELY,
+            BackAndQuitPolicy.resolveMainScreenBackAction(
+                isQuitDialogOpen = false,
+                isFloatingVideoVisible = true,
+                isPlaying = true,
+                hasActiveMediaSession = true
+            )
+        )
+        assertEquals(
+            MainScreenBackAction.STOP_MEDIA_COMPLETELY,
+            BackAndQuitPolicy.resolveMainScreenBackAction(
+                isQuitDialogOpen = false,
+                isFloatingVideoVisible = false,
+                isPlaying = true,
+                hasActiveMediaSession = true
+            )
+        )
+        // Tap 3 on main screen once media is stopped -> SHOW_QUIT_CONFIRMATION
+        assertEquals(
+            MainScreenBackAction.SHOW_QUIT_CONFIRMATION,
+            BackAndQuitPolicy.resolveMainScreenBackAction(
+                isQuitDialogOpen = false,
+                isFloatingVideoVisible = false,
+                isPlaying = false,
+                hasActiveMediaSession = false
+            )
+        )
+        // Back while exit confirmation dialog is open -> EXIT_APP_IMMEDIATELY
+        assertEquals(
+            MainScreenBackAction.EXIT_APP_IMMEDIATELY,
+            BackAndQuitPolicy.resolveMainScreenBackAction(
+                isQuitDialogOpen = true,
+                isFloatingVideoVisible = false,
+                isPlaying = false,
+                hasActiveMediaSession = false
             )
         )
 

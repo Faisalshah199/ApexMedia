@@ -46,18 +46,20 @@
 
     <!-- Back Behavior, Background Play & Quit Dialog -->
     <string name="quit_dialog_title">إنهاء ApexMedia؟</string>
-    <string name="quit_dialog_message">إيقاف التشغيل وإغلاق خدمات الوسائط والخروج من التطبيق بالكامل.</string>
+    <string name="quit_dialog_message">هل تريد الخروج فعلاً؟ اضغط نعم أو اضغط زر الرجوع مجدداً للخروج.</string>
     <string name="quit_dialog_transfer_warning">سيتم إيقاف النقل النشط: %1$s</string>
-    <string name="quit_action_quit">إنهاء</string>
+    <string name="quit_action_quit">نعم، خروج</string>
+    <string name="quit_action_stay">بقاء</string>
     <string name="quit_action_keep_playing">مواصلة التشغيل</string>
+    <string name="toast_playback_stopped_back_exit">تم إيقاف الوسائط — اضغط الرجوع مجدداً للخروج</string>
 
     <string name="section_back_and_bg">زر الرجوع والتشغيل في الخلفية</string>
     <string name="setting_bg_play_title">التشغيل في الخلفية ووضع PiP عند الصفحة الرئيسية</string>
-    <string name="setting_bg_play_subtitle">معطل افتراضياً. عند التعطيل، يوقف زر الرجوع التشغيل بالكامل دون خدمة خلفية.</string>
+    <string name="setting_bg_play_subtitle">معطل افتراضياً. يتحكم في استمرار الصوت أو PiP عند مغادرة التطبيق.</string>
     <string name="setting_back_behavior_title">سلوك زر الرجوع في المشغل</string>
-    <string name="back_mode_smart">الافتراضي الذكي</string>
-    <string name="back_mode_always_stop">إيقاف وخروج دائماً</string>
-    <string name="back_mode_minimize">تصغير إلى الخلفية</string>
+    <string name="back_mode_smart">تصغير ← إيقاف ← خروج (افتراضي)</string>
+    <string name="back_mode_always_stop">إيقاف فوري دائماً</string>
+    <string name="back_mode_minimize">تصغير دائماً</string>
 
     <!-- App Language & RTL -->
     <string name="section_language_accessibility">اللغة وإمكانية الوصول</string>

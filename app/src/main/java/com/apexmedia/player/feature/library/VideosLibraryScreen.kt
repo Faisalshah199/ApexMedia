@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Link
@@ -63,8 +64,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +89,7 @@ import com.apexmedia.player.ui.theme.AmberHighlight
 import com.apexmedia.player.ui.theme.EmeraldSuccess
 import com.apexmedia.player.ui.theme.GlassBorder
 import com.apexmedia.player.ui.theme.SkyAccent
+import com.apexmedia.player.ui.theme.VioletAccent
 
 @Composable
 fun VideosLibraryScreen(
@@ -112,15 +116,13 @@ fun VideosLibraryScreen(
     var showInsightsDialog by remember { mutableStateOf(false) }
     var selectedFolderChip by remember { mutableStateOf<String?>(null) }
 
-    val baseDisplayed = if (uiState.searchQuery.isNotBlank()) {
-        uiState.searchResults.filter { it.mediaType == MediaType.VIDEO }
-    } else {
-        uiState.videos
-    }
-    val displayed = if (selectedFolderChip != null) {
-        baseDisplayed.filter { it.folderName == selectedFolderChip }
-    } else {
-        baseDisplayed
+    val displayed = remember(uiState.videos, uiState.searchResults, uiState.searchQuery, selectedFolderChip) {
+        val base = if (uiState.searchQuery.isNotBlank()) {
+            uiState.searchResults.filter { it.mediaType == MediaType.VIDEO }
+        } else {
+            uiState.videos
+        }
+        if (selectedFolderChip != null) base.filter { it.folderName == selectedFolderChip } else base
     }
     val videoFolders = remember(uiState.videos) {
         uiState.videos.map { it.folderName }.filter { it.isNotBlank() }.distinct().sorted()
@@ -134,6 +136,7 @@ fun VideosLibraryScreen(
             .padding(horizontal = 16.dp)
             .testTag("videos_screen")
     ) {
+        // Clean Brand Header: spacious single-line title + only 2 primary actions so title NEVER wraps
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -141,46 +144,46 @@ fun VideosLibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    text = stringResource(R.string.library_header_stats, uiState.videos.size, uiState.songs.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Brush.linearGradient(listOf(SkyAccent, VioletAccent))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = stringResource(R.string.app_name),
+                        tint = Color(0xFF04131E),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.library_header_stats, uiState.videos.size, uiState.songs.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = { showInsightsDialog = true },
-                    modifier = Modifier.testTag("library_insights_btn")
-                ) {
-                    Icon(Icons.Default.BarChart, contentDescription = stringResource(R.string.cd_library_insights))
-                }
-                IconButton(
-                    onClick = onToggleSeriesGroupedView,
-                    modifier = Modifier.testTag("video_series_toggle_btn")
-                ) {
-                    Icon(
-                        Icons.Default.VideoLibrary,
-                        contentDescription = stringResource(R.string.cd_series_view),
-                        tint = if (uiState.isSeriesGroupedView) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                IconButton(
-                    onClick = onToggleGridMode,
-                    modifier = Modifier.testTag("video_grid_toggle_btn")
-                ) {
-                    Icon(
-                        imageVector = if (uiState.isVideoGridMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-                        contentDescription = stringResource(R.string.cd_toggle_grid_list)
-                    )
-                }
-                IconButton(
-                    onClick = { showStreamDialog = true },
-                    modifier = Modifier.testTag("open_stream_dialog_btn")
-                ) {
-                    Icon(Icons.Default.Link, contentDescription = stringResource(R.string.cd_open_stream))
-                }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Box {
                     IconButton(onClick = { showSortMenu = true }) {
                         Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.cd_sort_videos))
@@ -203,11 +206,25 @@ fun VideosLibraryScreen(
             }
         }
 
+        // Compact single-line pill Search Bar with 1-tap Clear button
         OutlinedTextField(
             value = uiState.searchQuery,
             onValueChange = onSearchChanged,
-            placeholder = { Text(stringResource(R.string.search_videos_placeholder)) },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.search_videos_placeholder),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search)) },
+            trailingIcon = {
+                if (uiState.searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchChanged("") }) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_clear))
+                    }
+                }
+            },
             shape = RoundedCornerShape(16.dp),
             singleLine = true,
             modifier = Modifier
@@ -215,6 +232,55 @@ fun VideosLibraryScreen(
                 .padding(bottom = 8.dp)
                 .testTag("videos_search_field")
         )
+
+        // Sleek 4-pill Quick Tools bar (always visible, clearly labeled, zero header crowding)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            LibraryQuickToolPill(
+                icon = if (uiState.isVideoGridMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                label = if (uiState.isVideoGridMode) "List" else "Grid",
+                contentDescription = stringResource(R.string.cd_toggle_grid_list),
+                active = uiState.isVideoGridMode,
+                onClick = onToggleGridMode,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("video_grid_toggle_btn")
+            )
+            LibraryQuickToolPill(
+                icon = Icons.Default.VideoLibrary,
+                label = stringResource(R.string.filter_series),
+                contentDescription = stringResource(R.string.cd_series_view),
+                active = uiState.isSeriesGroupedView,
+                onClick = onToggleSeriesGroupedView,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("video_series_toggle_btn")
+            )
+            LibraryQuickToolPill(
+                icon = Icons.Default.Link,
+                label = "Stream",
+                contentDescription = stringResource(R.string.cd_open_stream),
+                active = false,
+                onClick = { showStreamDialog = true },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("open_stream_dialog_btn")
+            )
+            LibraryQuickToolPill(
+                icon = Icons.Default.BarChart,
+                label = "Stats",
+                contentDescription = stringResource(R.string.cd_library_insights),
+                active = false,
+                onClick = { showInsightsDialog = true },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("library_insights_btn")
+            )
+        }
 
         if (uiState.searchQuery.isBlank()) {
             LazyRow(
@@ -287,7 +353,7 @@ fun VideosLibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.testTag("series_groups_list")
             ) {
-                items(uiState.seriesGroups, key = { it.seriesTitle }) { series ->
+                items(uiState.seriesGroups, key = { it.seriesTitle }, contentType = { "series_card" }) { series ->
                     SeriesGroupCard(
                         group = series,
                         metadataExtractor = metadataExtractor,
@@ -309,7 +375,7 @@ fun VideosLibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (heroVideo != null && uiState.searchQuery.isBlank() && selectedFolderChip == null) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "hero") {
                         CinemaHeroBanner(
                             item = heroVideo,
                             metadataExtractor = metadataExtractor,
@@ -319,7 +385,7 @@ fun VideosLibraryScreen(
                 }
 
                 if (continueItems.isNotEmpty() && uiState.searchQuery.isBlank() && selectedFolderChip == null) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "continue_watching") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = stringResource(R.string.continue_watching),
@@ -327,7 +393,7 @@ fun VideosLibraryScreen(
                                 modifier = Modifier.testTag("continue_watching_section")
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(continueItems, key = { "cw_${it.id}" }) { cw ->
+                                items(continueItems, key = { "cw_${it.id}" }, contentType = { "cw_card" }) { cw ->
                                     ContinueWatchingCard(
                                         item = cw,
                                         metadataExtractor = metadataExtractor,
@@ -345,7 +411,11 @@ fun VideosLibraryScreen(
                     }
                 }
 
-                items(displayed, key = { it.id }) { video ->
+                items(
+                    items = displayed,
+                    key = { it.id },
+                    contentType = { if (uiState.isVideoGridMode) "video_grid" else "video_list" }
+                ) { video ->
                     if (uiState.isVideoGridMode) {
                         VideoPosterGridCard(
                             item = video,
@@ -389,6 +459,49 @@ fun VideosLibraryScreen(
             insights = uiState.libraryInsights,
             onDismiss = { showInsightsDialog = false }
         )
+    }
+}
+
+@Composable
+private fun LibraryQuickToolPill(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (active) 1.dp else 0.8.dp,
+            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else GlassBorder
+        ),
+        modifier = modifier.height(36.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

@@ -1,17 +1,23 @@
-# ApexMedia v2.1.0 Pro
+# ApexMedia v2.2.0 Pro
 
 **ApexMedia** (`com.apexmedia.player`) is a standalone, offline-first, ad-free Android video and music player engineered with Kotlin, Jetpack Compose (Material 3 adaptive phone/foldable/tablet layouts), MVVM + UDF, Room v3, Hilt, Coroutines/Flow, and AndroidX Media3 (`ExoPlayer` + `MediaLibraryService`).
 
-Designed to rival and surpass VLC, MX Player Pro, Poweramp, and MPV while staying ultra-lightweight (**4.15 MB ARM64 release APK**), strictly privacy-first, and ultra-low battery.
+Designed to rival and surpass VLC, MX Player Pro, Poweramp, and MPV while staying ultra-lightweight (**~4.15 MB ARM64 release APK**), strictly privacy-first, and ultra-low battery.
 
-## What's New in v2.1.0 Pro (Phase 1 Hardening & Global Readiness)
+## What's New in v2.2.0 Pro (3-Step Back Flow & Flagship UI Smoothness)
 
-### 1. Deterministic Back, Background Play & Quit Policy
-- **Hierarchical Back Handling:** Dismisses open dialogs, bottom sheets, selection modes, and browser sub-folders first before touching playback.
-- **Zero Accidental Background Play:** When Background Play is OFF (default), pressing Back in the Video or Audio player immediately saves the resume position, stops playback cleanly, abandons audio focus, and returns to the library—with **no PiP** and **no lingering background service**.
-- **Configurable Back Behavior:** Settings → Playback lets users choose between *Stop when BG Off (Default)*, *Always Stop & Exit*, or *Minimize to Background*.
-- **Smart Quit Confirmation:** Pressing Back on the main screen prompts **"Quit ApexMedia?"** (*Quit* / *Cancel*, plus *Keep Playing* if background media is active and a transfer warning if Wi-Fi Drop is running). Selecting *Quit* cleanly tears down playback, PiP, `ApexMediaSessionService`, and local network servers.
-- **Clean System Teardown:** Notification **Stop** button and swiping the task from Android Recents (`onTaskRemoved`) cleanly stop playback and persist resume state.
+### 1. Deterministic 3-Step Back Flow & Instant Exit Confirmation
+- **Tap 1 (Playing Media):** Minimizes the full-screen Video/Audio player smoothly into an edge-snapping Floating Mini-Video / Mini-Player Bar while media continues playing (open sheets/menus close first).
+- **Tap 2 (Minimized Media):** Completely stops playback, saves resume position, closes the floating video & mini-player bar, and stops `ApexMediaSessionService`.
+- **Tap 3 (Media Stopped):** Opens the **"Exit ApexMedia?"** confirmation dialog (*Yes, Exit* / *Stay*, with active transfer warnings). Pressing **Back** while the confirmation box is open also exits cleanly; tapping **Stay** keeps the app open.
+- **Home Button Protection:** Leaving the app via Home still respects the explicit *Background Play & PiP on Home* setting (OFF by default).
+
+### 2. Flagship Phone UI & 120Hz Smoothness Overhaul
+- **Zero-Wrap Library Headers:** Redesigned the Videos header with a sleek ApexMedia brand badge, single-line title/stats, 2 uncluttered top actions (*Sort* + *Rescan*), a clearable pill search bar, and 4 clearly labeled Quick Tool pills (*Grid/List*, *Series*, *Stream*, *Stats*). Hardened Music, Folders, and Queue headers against wrapping on narrow screens and RTL locales.
+- **Zero-Flicker Frame-0 Thumbnails:** Added synchronous RAM-cache lookup (`MediaMetadataExtractor.getCachedCardThumbnail`) + smooth 160ms fade-in so scrolling large libraries never flashes placeholder icons.
+- **Silky Transitions & Immersive Video:** Smooth `Crossfade` tab switching, animated `MiniPlayerBar` with 1-tap Close (`×`), magnetic spring edge-snapping `FloatingMiniVideoWindow`, `remember`-stabilized list queries with `contentType` reuse, and immersive transient system bars inside Video Player.
+
+## Key Capabilities Shipped in v2.1.0 Pro (Phase 1 Hardening)
 
 ### 2. Security, Privacy & Permanent Release Signing
 - **Hardened Private Vault:** Per-user 16-byte random salt **PBKDF2-HMAC-SHA256 (120,000 iterations)** with automatic seamless upgrade from v2.0.0 hashes, progressive wrong-attempt lockout (3→15s, 5→60s, 7+→300s), and configurable auto-lock timer.

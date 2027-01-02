@@ -229,4 +229,78 @@ class RtlAndAccessibilityV21Test {
         }
         assertTrue("Found null contentDescription regressions: $offenders", offenders.isEmpty())
     }
+
+    @Test
+    @Config(qualifiers = "en-w360dp-h780dp")
+    fun narrowPhoneVideosHeader_rendersUncrushedTitleAndAllFourQuickToolPills() {
+        var gridToggles = 0
+        var seriesToggles = 0
+        composeRule.setContent {
+            ApexMediaTheme {
+                com.apexmedia.player.feature.library.VideosLibraryScreen(
+                    uiState = LibraryUiState(
+                        videos = listOf(
+                            com.apexmedia.player.core.model.MediaItem(
+                                id = "v1",
+                                uri = "content://media/external/video/1",
+                                title = "Sample Cinema Clip",
+                                displayName = "Sample Cinema Clip.mkv",
+                                folderName = "Movies",
+                                mediaType = com.apexmedia.player.core.model.MediaType.VIDEO,
+                                storageSource = com.apexmedia.player.core.model.StorageSource.MEDIA_STORE,
+                                durationMs = 180_000L
+                            )
+                        )
+                    ),
+                    isExpanded = false,
+                    onSearchChanged = {},
+                    onSortChanged = {},
+                    onSync = {},
+                    onPlayItem = { _, _ -> },
+                    onPlayNext = {},
+                    onAddToQueue = {},
+                    onToggleFavorite = {},
+                    onOpenNetworkStream = { _, _ -> },
+                    onToggleGridMode = { gridToggles++ },
+                    onToggleSeriesGroupedView = { seriesToggles++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("videos_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("video_grid_toggle_btn").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("video_series_toggle_btn").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("open_stream_dialog_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_insights_btn").assertIsDisplayed()
+        assertEquals(1, gridToggles)
+        assertEquals(1, seriesToggles)
+    }
+
+    @Test
+    fun quitDialog_stayCancelsAndConfirmOrBackExits() {
+        var quitCalls = 0
+        var stayCalls = 0
+        composeRule.setContent {
+            ApexMediaTheme {
+                QuitApexMediaDialog(
+                    quitState = QuitDialogState(
+                        showKeepPlayingOption = false,
+                        hasActiveTransfer = false,
+                        transferWarningDetail = null
+                    ),
+                    onQuit = { quitCalls++ },
+                    onKeepPlaying = {},
+                    onCancel = { stayCalls++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("quit_apex_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("quit_cancel_btn").performClick()
+        assertEquals(1, stayCalls)
+        assertEquals(0, quitCalls)
+
+        composeRule.onNodeWithTag("quit_confirm_btn").performClick()
+        assertEquals(1, quitCalls)
+    }
 }

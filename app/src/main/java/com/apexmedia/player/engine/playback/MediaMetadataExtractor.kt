@@ -176,6 +176,12 @@ class MediaMetadataExtractor @Inject constructor(
     }
 
     /**
+     * Synchronous RAM-cache lookup so Compose cards display already-decoded thumbnails on Frame 0
+     * without placeholder flicker when scrolling large libraries.
+     */
+    fun getCachedCardThumbnail(itemId: String): Bitmap? = thumbnailCache.get(itemId)
+
+    /**
      * Lightweight downscaled thumbnail with persistent WebP disk cache so each media file
      * decodes once ever across launches for minimal CPU/battery usage.
      */

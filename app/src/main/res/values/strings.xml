@@ -45,19 +45,21 @@
     <string name="action_finish_setup">Get Started</string>
 
     <!-- Back Behavior, Background Play & Quit Dialog -->
-    <string name="quit_dialog_title">Quit ApexMedia?</string>
-    <string name="quit_dialog_message">Stop playback, close media services, and exit ApexMedia cleanly.</string>
+    <string name="quit_dialog_title">Exit ApexMedia?</string>
+    <string name="quit_dialog_message">Are you sure you want to exit? Tap Yes or press Back again to exit cleanly.</string>
     <string name="quit_dialog_transfer_warning">Active transfer will be stopped: %1$s</string>
-    <string name="quit_action_quit">Quit</string>
+    <string name="quit_action_quit">Yes, Exit</string>
+    <string name="quit_action_stay">Stay</string>
     <string name="quit_action_keep_playing">Keep playing</string>
+    <string name="toast_playback_stopped_back_exit">Media stopped — press Back again to exit</string>
 
     <string name="section_back_and_bg">Back Button &amp; Background Play</string>
     <string name="setting_bg_play_title">Background Play &amp; PiP on Home</string>
-    <string name="setting_bg_play_subtitle">Off by default. When off, pressing Back exits playback cleanly with zero background service or PiP.</string>
+    <string name="setting_bg_play_subtitle">Off by default. Controls whether pressing Home keeps audio/PiP running outside the app.</string>
     <string name="setting_back_behavior_title">Player Back Button Behavior</string>
-    <string name="back_mode_smart">Smart Default</string>
-    <string name="back_mode_always_stop">Always Stop &amp; Exit</string>
-    <string name="back_mode_minimize">Minimize to Background</string>
+    <string name="back_mode_smart">Minimize → Stop → Exit (Default)</string>
+    <string name="back_mode_always_stop">Always Stop Immediately</string>
+    <string name="back_mode_minimize">Always Minimize</string>
 
     <!-- App Language & RTL -->
     <string name="section_language_accessibility">Language &amp; Accessibility</string>

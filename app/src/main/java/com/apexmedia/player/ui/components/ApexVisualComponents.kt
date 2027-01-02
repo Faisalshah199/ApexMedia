@@ -107,18 +107,37 @@ fun AsyncMediaThumbnail(
     cornerRadius: Dp = 12.dp,
     iconSize: Dp = 28.dp
 ) {
-    var bitmap by androidx.compose.runtime.remember(item.id) {
-        androidx.compose.runtime.mutableStateOf<Bitmap?>(null)
+    val initialCached = androidx.compose.runtime.remember(item.id, metadataExtractor) {
+        metadataExtractor?.getCachedCardThumbnail(item.id)
+    }
+    var bitmap by androidx.compose.runtime.remember(item.id, initialCached) {
+        androidx.compose.runtime.mutableStateOf(initialCached)
+    }
+    var wasColdLoaded by androidx.compose.runtime.remember(item.id) {
+        androidx.compose.runtime.mutableStateOf(false)
     }
     androidx.compose.runtime.LaunchedEffect(item.id, metadataExtractor) {
-        bitmap = metadataExtractor?.extractCardThumbnail(item)
+        if (bitmap == null && metadataExtractor != null) {
+            val loaded = metadataExtractor.extractCardThumbnail(item)
+            if (loaded != null) {
+                wasColdLoaded = true
+                bitmap = loaded
+            }
+        }
     }
+    val imageAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (bitmap != null) 1f else 0f,
+        animationSpec = tween(durationMillis = if (wasColdLoaded) 160 else 0),
+        label = "thumb_alpha"
+    )
 
     val shape = RoundedCornerShape(cornerRadius)
-    val placeholderGradient = if (item.mediaType == MediaType.VIDEO) {
-        Brush.linearGradient(listOf(Color(0xFF0E1B31), Color(0xFF1A2D4D), Color(0xFF0B1324)))
-    } else {
-        Brush.linearGradient(listOf(Color(0xFF1B1538), Color(0xFF281D52), Color(0xFF0F172A)))
+    val placeholderGradient = androidx.compose.runtime.remember(item.mediaType) {
+        if (item.mediaType == MediaType.VIDEO) {
+            Brush.linearGradient(listOf(Color(0xFF0E1B31), Color(0xFF1A2D4D), Color(0xFF0B1324)))
+        } else {
+            Brush.linearGradient(listOf(Color(0xFF1B1538), Color(0xFF281D52), Color(0xFF0F172A)))
+        }
     }
 
     Box(
@@ -133,6 +152,7 @@ fun AsyncMediaThumbnail(
                 bitmap = loaded.asImageBitmap(),
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
+                alpha = imageAlpha,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
